@@ -1,0 +1,6 @@
+{
+  "name": "DocuFill IT - Compilatore Modelli Word",
+  "description": "Compila e genera documenti Word (.docx) identici al modello di partenza a partire da Nome, Cognome e Codice Fiscale, con estrapolazione automatica di data di nascita, sesso, comune e data di fine corso.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

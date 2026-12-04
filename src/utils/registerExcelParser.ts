@@ -1,0 +1,980 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { normalizeItalianDate, isDateFormat } from './excelParser';
+
+export interface RegisterSession {
+  id: string;
+  data: string; // es. "09/07/2026"
+  ore: number; // es. 3
+  orario: string; // es. "10:00-13:00"
+  fascia: 'MATTINO' | 'POMERIGGIO';
+  materia?: string;
+  argomento?: string;
+  docente?: string;
+}
+
+export interface RegisterParticipant {
+  id: string;
+  cognome: string;
+  nome: string;
+  codiceFiscale: string;
+}
+
+export interface RegisterCourseData {
+  // Dati identificativi corso
+  titoloCorso: string;
+  oreTotali: number;
+  codiceCorso: string;
+  numeroAzione?: string; // es. "259"
+  periodo: string; // es. "09/07/2026 e 10/07/2026"
+  modalitaFormativa: string; // es. "PRESENZA"
+  indirizzoSede: string;
+
+  // Riferimenti bando e azienda
+  aziendaNome: string; // es. "DHL EXPRESS (ITALY) SRL"
+  codicePianoFormativo: string; // es. "ID: 1.072"
+  bandoAnno: string; // es. "BANDO PER LA FORMAZIONE DEI LAVORATORI DELLE AZIENDE ADERENTI 2026"
+
+  // Figure di progetto
+  docente: string; // es. "SALARIS GIANNI"
+  tutor?: string;
+  coordinatore: string; // es. "OLIVIERI CONSUELO"
+  responsabileProgetto: string; // es. "MELISE FRIGO PAOLA"
+
+  // Sessioni e Allievi
+  sessioni: RegisterSession[];
+  partecipanti: RegisterParticipant[];
+}
+
+/**
+ * Verifica rigorosa del Codice Fiscale italiano:
+ * - Esattamente 16 caratteri alfanumerici
+ * - Pattern ufficiale: 6 lettere + 2 cifre/omocodia + 1 lettera mese + 2 cifre giorno + 1 lettera comune + 3 cifre belfiore + 1 lettera CIN
+ * - Deve contenere cifre (anno, giorno o comune)
+ * Questo impedisce a nomi di persone lunghi 16 lettere (es. "SIMONELLIDANIELE") o a indirizzi di essere scambiati per CF.
+ */
+export function isCodiceFiscale(val: string): boolean {
+  if (!val) return false;
+  const s = val.replace(/\s+/g, '').toUpperCase();
+  if (s.length !== 16) return false;
+  if (!/\d/.test(s)) return false; // Un vero CF italiano contiene sempre cifre!
+  return /^[A-Z]{6}[0-9LMNP-V]{2}[A-EHLMPR-T][0-9LMNP-V]{2}[A-Z][0-9LMNP-V]{3}[A-Z]$/i.test(s);
+}
+
+/**
+ * Riconosce un Codice Fiscale italiano di 15 caratteri (manca solo l'ultimo carattere di controllo CIN)
+ * es. "CLPRNN97P62L781" copiato incompleto da Excel.
+ */
+export function isPartialCodiceFiscale(val: string): boolean {
+  if (!val) return false;
+  const s = val.replace(/\s+/g, '').toUpperCase();
+  if (s.length !== 15) return false;
+  if (!/\d/.test(s)) return false;
+  return /^[A-Z]{6}[0-9LMNP-V]{2}[A-EHLMPR-T][0-9LMNP-V]{2}[A-Z][0-9LMNP-V]{3}$/i.test(s);
+}
+
+/**
+ * Riconosce un Codice Fiscale completo (16 caratteri), incompleto (15 caratteri senza CIN),
+ * o troncato/con refuso (12-17 caratteri con struttura anagrafica italiana e cifre).
+ */
+export function isLikelyCodiceFiscale(val: string): boolean {
+  if (!val) return false;
+  if (isCodiceFiscale(val) || isPartialCodiceFiscale(val)) return true;
+  const s = val.replace(/\s+/g, '').toUpperCase();
+  if (s.length < 12 || s.length > 17) return false;
+  if (!/\d/.test(s)) return false;
+  if (/^EBL/i.test(s)) return false;
+  return /^[A-Z]{6}[0-9LMNP-V]{2}[A-EHLMPR-T][0-9LMNP-V]{2}[A-Z0-9]{1,6}$/i.test(s);
+}
+
+/**
+ * Pulisce il nome del docente rimuovendo prefissi, etichette e qualsiasi numero di telefono o cellulare
+ * (es. "SIMONELLI DANIELE 3481234567" -> "SIMONELLI DANIELE")
+ */
+export function cleanDocenteName(raw: string): string {
+  if (!raw) return '';
+  let s = raw.trim();
+
+  // Rimuove etichette iniziali
+  s = s.replace(/^(?:docente|formatore|trainer|nominativo\s+docente|insegnante|istruttore)\s*[:=-]\s*/i, '');
+
+  // Rimuove parentesi tonde o quadre contenenti numeri (es. "(348 1234567)", "(+39 333 ...)", "[348...]")
+  s = s.replace(/\([^)]*\d+[^)]*\)/g, '');
+  s = s.replace(/\[[^\]]*\d+[^\]]*\]/g, '');
+
+  // Rimuove etichette telefoniche esplicite con numero (es. "Tel. 348 1234567", "Cell: +39 333 1234567")
+  s = s.replace(/\b(?:tel\.?|cell\.?|cellulare|telefono|mobile|recapito|contatto|mob)\s*[:=-]?\s*(?:\+?\d[\d\s./-]{4,}\d)/gi, '');
+
+  // Rimuove numeri di telefono internazionali o nazionali (prefissi +39 o sequenze di 6+ cifre con spazi/trattini/punti)
+  s = s.replace(/(?:\b(?:\+|00)\d{1,3}[\s./-]?)?(?:\(?\d{2,4}\)?[\s./-]?)?\d{3,4}[\s./-]?\d{3,4}\b/g, '');
+
+  // Rimuove qualsiasi residua sequenza continua di 6 o più cifre
+  s = s.replace(/\b\d{6,}\b/g, '');
+
+  // Rimuove parole chiave telefoniche isolate rimaste
+  s = s.replace(/\b(?:tel\.?|cell\.?|cellulare|telefono|mobile|recapito|contatto|mob)\b/gi, '');
+
+  // Rimuove parentesi e virgolette rimaste
+  s = s.replace(/[\(\)\[\]\"']/g, '');
+
+  // Rimuove punteggiatura di separazione a inizio/fine stringa (inclusi punti e due punti)
+  s = s.replace(/^[\s,;:\-–—/|•.]+|[\s,;:\-–—/|•.]+$/g, '');
+
+  // Normalizza gli spazi multipli
+  s = s.replace(/\s{2,}/g, ' ').trim();
+
+  return s;
+}
+
+/**
+ * Determina se una stringa rappresenta una ragione sociale aziendale
+ */
+export function isCompanyName(val: string): boolean {
+  if (!val || val.length < 3) return false;
+  return /\b(?:S\.?[Rr]\.?[Ll]\.?|S\.?[Pp]\.?[Aa]\.?|S\.?[Nn]\.?[Cc]\.?|S\.?[Aa]\.?[Ss]\.?|Inc\.?|Ltd\.?|GmbH|Co\.?|Azienda|Societ[aà]|Societa)\b/i.test(val) ||
+         /\b(?:DHL\s+EXPRESS|AMAZON|POSTE|BRT|GLS|FEDEX|UPS)\b/i.test(val);
+}
+
+/**
+ * Verifica se la stringa è un URL di piattaforma formativa (es. https://www.vegaformazione.it/..., www...., fad.ifoa.it)
+ */
+export function isPlatformUrl(val: string): boolean {
+  if (!val) return false;
+  const clean = val.trim();
+  if (/^(?:https?:\/\/|www\.)\S+$/i.test(clean)) return true;
+  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/\S*)?$/i.test(clean) && !/\s/.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Regex unificata per tutte le modalità formative ammesse (incluse Telepresenza e varianti FAD)
+ */
+export const MODALITA_FORMATIVA_REGEX =
+  /^(?:PRESENZA|IN\s+PRESENZA|TELEPRESENZA|FAD(?:\s+(?:SINCRONA|ASINCRONA))?|VIDEOCONFERENZA|WEBINAR|AULA|MISTA|BLENDED|SINCRONA|ASINCRONA|ONLINE|ON[\s-]?LINE|E[\s-]?LEARNING)$/i;
+
+/**
+ * Estrae e normalizza un intervallo orario (es. "08:30-12:30" o "13:15-17-15" -> "13:15-17:15")
+ */
+export function extractNormalizedTimeRange(val: string): string | null {
+  if (!val) return null;
+  const m = val.match(/\b(\d{1,2})[:.](\d{2})\s*[-–]\s*(\d{1,2})[:.\-](\d{2})\b/);
+  if (!m) return null;
+  const h1 = parseInt(m[1], 10);
+  const m1 = parseInt(m[2], 10);
+  const h2 = parseInt(m[3], 10);
+  const m2 = parseInt(m[4], 10);
+  if (h1 > 23 || h2 > 24 || m1 > 59 || m2 > 59) return null;
+  return `${String(h1).padStart(2, '0')}:${m[2]}-${String(h2).padStart(2, '0')}:${m[4]}`;
+}
+
+/**
+ * Determina se una stringa rappresenta un indirizzo, la sede di svolgimento o un URL piattaforma del corso
+ */
+export function isAddress(val: string): boolean {
+  if (!val || val.length < 5) return false;
+  const clean = val.trim();
+
+  // Esclude codici fiscali (inclusi 15 caratteri incompleti)
+  if (isLikelyCodiceFiscale(clean)) return false;
+
+  // Riconosce URL di piattaforme (https://..., http://..., www...., domini)
+  if (isPlatformUrl(clean)) return true;
+
+  // Esclude codici corso (es. EBL1072014, EBL1072031)
+  if (/\bEBL\w+/i.test(clean)) return false;
+
+  // Esclude se la stringa inizia con "Corso" seguito da codice corso o parole di sola formazione
+  if (/^corso\s+(?:ebl\w*|[A-Z]{2,}\d+|\d+|di\s+|per\s+|sicurezza|addetti|formazione|aggiornamento|base|avanzato)\b/i.test(clean)) {
+    return false;
+  }
+
+  // Esclude numeri di telefono puri
+  if (/^[\d\s+\-./()]{7,}$/.test(clean)) return false;
+
+  // Esclude orari puri (es. 10:00-13:00)
+  if (/^\d{1,2}[:.]\d{2}/.test(clean)) return false;
+
+  // Esclude titoli tipici di corso se non contengono vie/indirizzi
+  if (/\b(?:corso|addetti|conduzione|formazione|aggiornamento|patentino|modulo)\b/i.test(clean) &&
+      !/\b(?:via|viale|piazza|c\.so|aeroporto|interporto|zona|strada|presso)\b/i.test(clean)) {
+    return false;
+  }
+
+  // Indicatori espliciti di via/strada/sede
+  const hasStreetIndicator = /\b(?:via|v\.le|viale|p\.zza|piazza|c\.so|corso\s+[a-zà-ÿ]{3,}|largo|strada|str\.|vicolo|contrada|localit[aà]|loc\.|interporto|zona\s+industriale|z\.i\.|aeroporto|c\/o|presso)\b/i.test(clean);
+  const hasCapWithCity = /\b\d{5}\b\s+[A-Za-z]/i.test(clean);
+  const hasProvince = /\([A-Z]{2}\)/.test(clean) && clean.length >= 6;
+  const hasFacilityKeyword = /\b(?:hub|gateway|gtw|sede|stabilimento|filiale|magazzino|terminal|hangar)\b/i.test(clean) && clean.length > 8;
+  const hasSedeLabel = /^(?:sede|indirizzo|luogo)(?:\s+di\s+svolgimento|\s+corso)?\s*[:=-]/i.test(clean);
+  const hasHouseNumber = /,\s*\d+[\w/]*\b/.test(clean);
+
+  return hasStreetIndicator || hasCapWithCity || hasProvince || hasFacilityKeyword || hasSedeLabel || (hasHouseNumber && clean.length > 10);
+}
+
+/**
+ * Estrae azienda e indirizzo pulito da una stringa composita di sede
+ * (es. "DHL EXPRESS (Italy) Srl Via del Maggiolino, 80/82 00155 Roma Maggiolino (RM)")
+ */
+export function extractAziendaAndSede(raw: string): { azienda: string; sede: string } {
+  const clean = raw.replace(/^(?:sede|indirizzo|luogo(?:\s+di\s+svolgimento)?|piattaforma)\s*[:=-]\s*/i, '').replace(/\s+/g, ' ').trim();
+  if (isPlatformUrl(clean)) {
+    return { azienda: '', sede: clean };
+  }
+  let azienda = '';
+  const sede = clean;
+
+  const compMatch = clean.match(/^([A-Za-z0-9\s&().'-]+?\b(?:S\.?[Rr]\.?[Ll]\.?|S\.?[Pp]\.?[Aa]\.?|S\.?[Nn]\.?[Cc]\.?|S\.?[Aa]\.?[Ss]\.?|Inc\.?|Ltd\.?))\s+(.+)$/i);
+  if (compMatch) {
+    azienda = compMatch[1].trim();
+  }
+
+  return { azienda, sede };
+}
+
+/**
+ * Riconosce le intestazioni di colonna che NON rappresentano sessioni didattiche.
+ * Tassativo: la colonna "Inserimento in piattaforma" (presente nei registri Excel dell'utente)
+ * deve essere sempre esclusa dalle sessioni per non generare pagine aggiuntive con la data di inserimento!
+ */
+export function isExcludedColumnHeader(headerText: string): boolean {
+  if (!headerText) return false;
+  const h = headerText.toLowerCase().trim();
+  // Non escludere una colonna esplicita Indirizzo/Piattaforma o Piattaforma/Sede
+  if (/^(?:indirizzo\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|piattaforma)$/i.test(h)) {
+    return false;
+  }
+  return (
+    // Inserimento piattaforma / caricamento / invio / questionari
+    /\b(?:inserimento(?:\s+in\s+piattaforma)?|data\s+(?:di\s+)?inserimento|invio|inviato|caricamento|creazione|protocollo|approvazione|presentazione|richiesta|questionario(?:\s+gradimento)?|gradimento)\b/i.test(h) ||
+    // Dati nascita (esclude SOLO luogo di nascita, NON il luogo del corso)
+    /\b(?:nascita|nato|nasc|d\.?n\.?|comune\s*di\s*nascita|luogo\s*(?:di\s*)?nascita)\b/i.test(h) ||
+    // Dati anagrafici e lavorativi allievo
+    /\b(?:cognome|nome|nominativo|codice\s*fiscale|cf|matricola|badge|mansione|qualifica|livello|genere|sesso|residenza|domicilio|cap|citt[aà]|prov|provincia|mail|email|telefono|cellulare)\b/i.test(h) ||
+    // Date non di lezione d'aula: attestato, rilascio, scadenza, fine piano, fine corso
+    /\b(?:attestato|rilascio|scadenza|emissione|avvio\s*piano|fine\s*piano|fine\s*corso|data\s*fine|termine|chiusura|validit[aà]|comunicazione|assunzione|iscrizione)\b/i.test(h) ||
+    // Totali, percentuali e frequenze
+    /\b(?:totale|tot\.?|ore\s*totali|ore\s*effettuate|ore\s*effettive|ore\s*previste|ore\s*presenza|ore\s*frequenza|ore\s*assenza|assenze|frequenza|percentuale|%)\b/i.test(h) ||
+    // Esiti, note, firme, contatori previsti/comunicati/effettivi
+    /\b(?:note|esito|stato|idoneo|idoneit[aà]|firma|firme|firma\s*allievo|conferma|ricevuto|previsti|comunicati|effettivi|credenziali)\b/i.test(h)
+  );
+}
+
+/**
+ * Dati di default conformi al registro ufficiale (DHL / Ebilog / Anita Business)
+ */
+export const DEFAULT_REGISTER_DATA: RegisterCourseData = {
+  titoloCorso: 'ADDETTI ALLA CONDUZIONE DI CARRELLI ELEVATORISEMOVENTI CONCONDUCENTE A BORDO',
+  oreTotali: 12,
+  codiceCorso: 'EBL1072014',
+  numeroAzione: '259',
+  periodo: '09/07/2026 e 10/07/2026',
+  modalitaFormativa: 'PRESENZA',
+  indirizzoSede: 'DHL EXPRESS (Italy) Srl Aeroporto Gabriele D Annunzio via aeroporto, 34 25018 Montichiari GTW (BS)',
+  aziendaNome: 'DHL EXPRESS (ITALY) SRL',
+  codicePianoFormativo: 'ID: 1.072',
+  bandoAnno: 'BANDO PER LA FORMAZIONE DEI LAVORATORI DELLE AZIENDE ADERENTI 2026',
+  docente: 'SALARIS GIANNI',
+  tutor: '',
+  coordinatore: 'OLIVIERI CONSUELO',
+  responsabileProgetto: 'MELISE FRIGO PAOLA',
+  sessioni: [
+    {
+      id: 'sess-1',
+      data: '09/07/2026',
+      ore: 3,
+      orario: '10:00-13:00',
+      fascia: 'MATTINO',
+      docente: 'SALARIS GIANNI',
+    },
+    {
+      id: 'sess-2',
+      data: '09/07/2026',
+      ore: 4,
+      orario: '14:00-18:00',
+      fascia: 'POMERIGGIO',
+      docente: 'SALARIS GIANNI',
+    },
+    {
+      id: 'sess-3',
+      data: '10/07/2026',
+      ore: 3,
+      orario: '10:00-13:00',
+      fascia: 'MATTINO',
+      docente: 'SALARIS GIANNI',
+    },
+    {
+      id: 'sess-4',
+      data: '10/07/2026',
+      ore: 2,
+      orario: '14:00-16:00',
+      fascia: 'POMERIGGIO',
+      docente: 'SALARIS GIANNI',
+    },
+  ],
+  partecipanti: [
+    { id: 'all-1', cognome: 'CARLOMAGNO', nome: 'GIULIA', codiceFiscale: 'CRLGLI94P49G975O' },
+    { id: 'all-2', cognome: 'BIANCHINI', nome: 'DARIO', codiceFiscale: 'BNCDRA71M09B157F' },
+    { id: 'all-3', cognome: 'SYED', nome: 'ASHFAQ UL HASAN', codiceFiscale: 'SYDSFQ74B10Z236F' },
+    { id: 'all-4', cognome: 'NEMBRINI', nome: 'PIERGIORGIO', codiceFiscale: 'NMBPGR86T09E884X' },
+    { id: 'all-5', cognome: 'SANDOR', nome: 'LORENA ANDREA', codiceFiscale: 'SNDLNN93S55Z129W' },
+    { id: 'all-6', cognome: 'MALANCA', nome: 'ALICE', codiceFiscale: 'MLNLCA92M70B157H' },
+  ],
+};
+
+/**
+ * Calcola la fascia oraria (MATTINO o POMERIGGIO) in base all'orario di inizio
+ */
+export function determineFascia(orarioStr: string): 'MATTINO' | 'POMERIGGIO' {
+  const match = orarioStr.match(/(\d{1,2}):\d{2}/);
+  if (match) {
+    const startHour = parseInt(match[1], 10);
+    if (startHour >= 13) return 'POMERIGGIO';
+  }
+  return 'MATTINO';
+}
+
+/**
+ * Calcola la stringa del periodo formato da inizio e fine date delle sessioni
+ */
+export function calculatePeriodo(sessioni: RegisterSession[]): string {
+  if (sessioni.length === 0) return '';
+  const dateList = Array.from(new Set(sessioni.map((s) => s.data).filter(Boolean)));
+  if (dateList.length === 1) return dateList[0];
+  if (dateList.length === 2) return `${dateList[0]} e ${dateList[1]}`;
+  return `dal ${dateList[0]} al ${dateList[dateList.length - 1]}`;
+}
+
+/**
+ * Parser conforme a RFC 4180 per dati copiati da Excel:
+ * Gestisce correttamente celle multi-riga con Alt+Enter racchiuse tra virgolette doppie,
+ * sostituendo il ritorno a capo interno con uno spazio per mantenere integra la riga Excel!
+ */
+export function parseExcelTsvRows(rawText: string): string[][] {
+  const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let insideQuotes = false;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+
+    if (ch === '"') {
+      if (insideQuotes && normalized[i + 1] === '"') {
+        currentCell += '"';
+        i++;
+      } else {
+        insideQuotes = !insideQuotes;
+      }
+    } else if (ch === '\t' && !insideQuotes) {
+      currentRow.push(currentCell.replace(/\s+/g, ' ').trim());
+      currentCell = '';
+    } else if (ch === '\n' && !insideQuotes) {
+      currentRow.push(currentCell.replace(/\s+/g, ' ').trim());
+      if (currentRow.some((c) => c.length > 0)) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentCell = '';
+    } else if (ch === '\n' && insideQuotes) {
+      // Sostituisce l'a capo dentro una cella Excel (Alt+Enter) con uno spazio
+      currentCell += ' ';
+    } else {
+      currentCell += ch;
+    }
+  }
+
+  // Ultima cella / riga residua
+  if (currentCell.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentCell.replace(/\s+/g, ' ').trim());
+    if (currentRow.some((c) => c.length > 0)) {
+      rows.push(currentRow);
+    }
+  }
+
+  return rows;
+}
+
+/**
+ * Parser specializzato e ultra-robusto per analizzare il blocco Excel del Registro Presenze:
+ * - Supporta sia fogli con intestazione (N., Titolo, Data, Ore, Orario, Inserimento in piattaforma, Docente, Cognome, Nome, CF)
+ *   sia selezioni di sole righe dati senza intestazione.
+ * - Estrae correttamente e contestualmente sia le Sessioni Didattiche sia i Partecipanti, ANCHE QUANDO SONO SULLA STESSA RIGA!
+ * - Esclude tassativamente colonne non didattiche come "Inserimento in piattaforma" (che contengono date come 03/07/2026 o 18/09/2026
+ *   ma non costituiscono sessioni di docenza e generavano pagine duplicate).
+ * - Identifica i partecipanti solo tramite validazione rigorosa del Codice Fiscale, evitando che nomi di 16 caratteri o sedi
+ *   vengano interpretati erroneamente come allievi.
+ */
+export function parseRegisterExcelClipboard(
+  rawText: string,
+  _existingData: RegisterCourseData = DEFAULT_REGISTER_DATA
+): Partial<RegisterCourseData> {
+  const trimmed = rawText.trim();
+  if (!trimmed) return {};
+
+  const matrix = parseExcelTsvRows(trimmed);
+  if (matrix.length === 0) return {};
+
+  const result: Partial<RegisterCourseData> = {};
+  const extractedSessions: RegisterSession[] = [];
+  const extractedParticipants: RegisterParticipant[] = [];
+  const participantCfSet = new Set<string>();
+  const participantNamesSet = new Set<string>();
+  const sessionKeysSet = new Set<string>();
+
+  // 1. Scansione preliminare per eventuali righe chiave-valore esplicite (es. "Titolo Corso: ...")
+  for (const row of matrix) {
+    const fullRowText = row.join(' ').replace(/\s+/g, ' ').trim();
+    const cell0 = (row[0] || '').trim();
+    const cell1 = (row[1] || '').trim();
+
+    if (cell0 && cell1 && row.length === 2) {
+      if (!result.titoloCorso && /^(?:titolo(?:\s+dell['’]azione(?:\s+formativa)?)?|titolo\s+azione(?:\s+formativa)?|titolo\s+(?:del\s+)?corso|azione\s+formativa|denominazione(?:\s+corso)?|nome\s+corso|corso)\s*[:=-]?$/i.test(cell0)) {
+        result.titoloCorso = cell1.replace(/^(?:titolo|titolo\s+corso|corso)\s*[:=-]\s*/i, '').trim();
+      }
+      if (!result.codiceCorso && /^(?:codice|codice\s+corso|cod\.?\s*corso|codice\s+azione|id\s+corso|avviso|piano)\s*[:=-]?$/i.test(cell0)) {
+        result.codiceCorso = cell1.replace(/^(?:codice|cod\.?)\s*[:=-]\s*/i, '').trim().toUpperCase();
+      }
+      if (!result.docente && /^(?:docente|formatore|trainer|insegnante|istruttore)\s*[:=-]?$/i.test(cell0)) {
+        result.docente = cleanDocenteName(cell1);
+      }
+      if (!result.indirizzoSede && /^(?:sede|luogo|indirizzo|sede\s+corso|sede\s+di\s+svolgimento)\s*[:=-]?$/i.test(cell0)) {
+        const extracted = extractAziendaAndSede(cell1);
+        result.indirizzoSede = extracted.sede;
+        if (extracted.azienda && !result.aziendaNome) result.aziendaNome = extracted.azienda.toUpperCase();
+      }
+      if (!result.aziendaNome && /^(?:azienda|ragione\s+sociale)\s*[:=-]?$/i.test(cell0)) {
+        result.aziendaNome = cell1.toUpperCase();
+      }
+      if (!result.modalitaFormativa && /^(?:modalit[aà]|modalita(?:\s+formativa)?)\s*[:=-]?$/i.test(cell0) && MODALITA_FORMATIVA_REGEX.test(cell1)) {
+        result.modalitaFormativa = cell1.toUpperCase();
+      }
+    }
+
+    const eblMatch = fullRowText.match(/\b(EBL\w+)\b/i);
+    if (eblMatch && !result.codiceCorso) {
+      result.codiceCorso = eblMatch[1].toUpperCase();
+    }
+  }
+
+  // 2. Analisi della struttura a colonne: ricerca dell'intestazione o inferenza automatica
+  let headerRowIndex = -1;
+  let colIdxTitolo = -1;
+  let colIdxOreTotali = -1;
+  let colIdxCodice = -1;
+  let colIdxSessionDate = -1;
+  let colIdxSessionOre = -1;
+  let colIdxSessionOrario = -1;
+  let colIdxModalita = -1;
+  let colIdxSede = -1;
+  let colIdxDocente = -1;
+  let colIdxCognome = -1;
+  let colIdxNome = -1;
+  let colIdxCf = -1;
+  const excludedColumnIndices = new Set<number>();
+
+  // Cerca riga di intestazione (contiene indicatori noti come Titolo, Codice, Data, Ore, Orario, Cognome, Nome, CF)
+  for (let r = 0; r < matrix.length; r++) {
+    const parts = matrix[r];
+    const matchCount = parts.filter((p) =>
+      /^(?:n\.|titolo|ore\s*totali|codice|data|ore|orario|inserimento|modalit|indirizzo|docente|cognome|nome|codice\s*fiscale|cf)\b/i.test(p.trim())
+    ).length;
+
+    if (matchCount >= 2) {
+      headerRowIndex = r;
+      parts.forEach((p, idx) => {
+        const h = p.trim().toLowerCase();
+        if (isExcludedColumnHeader(p)) {
+          excludedColumnIndices.add(idx);
+        }
+        if (/^(?:titolo|titolo\s+azione|titolo\s+corso|azione\s+formativa|denominazione)\b/i.test(h)) {
+          colIdxTitolo = idx;
+        } else if (/^(?:ore\s*totali|totale\s*ore|durata\s*totale)\b/i.test(h)) {
+          colIdxOreTotali = idx;
+        } else if (/^(?:codice(?:\s+corso|\s+azione)?|cod\.?\s*corso)\b/i.test(h)) {
+          colIdxCodice = idx;
+        } else if (/^(?:data|data\s+lezione|giorno)\b/i.test(h) && !isExcludedColumnHeader(p)) {
+          colIdxSessionDate = idx;
+        } else if (/^(?:ore|durata|ore\s+lezione)$/i.test(h) && !/totali|previste|effettive/i.test(h)) {
+          colIdxSessionOre = idx;
+        } else if (/^(?:orario|orari|fascia\s*oraria)\b/i.test(h)) {
+          colIdxSessionOrario = idx;
+        } else if (/^(?:modalit[aà]|modalita(?:\s+formativa)?)\b/i.test(h)) {
+          colIdxModalita = idx;
+        } else if (/^(?:indirizzo|sede|luogo|luogo\s*(?:di\s*)?svolgimento|citt[aà]|localit[aà]|indirizzo\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|piattaforma)\b/i.test(h)) {
+          colIdxSede = idx;
+        } else if (/^(?:docente|formatore|trainer|nominativo\s+docente)\b/i.test(h)) {
+          colIdxDocente = idx;
+        } else if (/^cognome\b/i.test(h)) {
+          colIdxCognome = idx;
+        } else if (/^nome\b/i.test(h)) {
+          colIdxNome = idx;
+        } else if (/^(?:codice\s*fiscale|cf)\b/i.test(h)) {
+          colIdxCf = idx;
+        }
+      });
+      break;
+    }
+  }
+
+  // 3. Se NON c'è intestazione (o mancano colonne chiave), inferiamo la mappatura dal contenuto delle celle:
+  if (headerRowIndex === -1 || colIdxSessionDate === -1 || colIdxCf === -1) {
+    // 3a. Trova colonna Codice Fiscale (prima cerca CF completi a 16 caratteri, poi fallback su CF incompleti 15/12-17 caratteri)
+    if (colIdxCf === -1) {
+      for (let c = 0; c < 30; c++) {
+        let validCfCount = 0;
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (isCodiceFiscale(matrix[r][c])) validCfCount++;
+        }
+        if (validCfCount >= 1) {
+          colIdxCf = c;
+          if (colIdxNome === -1 && c >= 1) colIdxNome = c - 1;
+          if (colIdxCognome === -1 && c >= 2) colIdxCognome = c - 2;
+          break;
+        }
+      }
+    }
+
+    if (colIdxCf === -1) {
+      for (let c = 0; c < 30; c++) {
+        let likelyCfCount = 0;
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (isLikelyCodiceFiscale(matrix[r][c])) likelyCfCount++;
+        }
+        if (likelyCfCount >= 1) {
+          colIdxCf = c;
+          if (colIdxNome === -1 && c >= 1) colIdxNome = c - 1;
+          if (colIdxCognome === -1 && c >= 2) colIdxCognome = c - 2;
+          break;
+        }
+      }
+    }
+
+    // 3b. Trova colonna Orario (es. "10:00-13:00", "09:00 - 13:00" o "13:15-17-15")
+    if (colIdxSessionOrario === -1) {
+      for (let c = 0; c < 30; c++) {
+        let orarioCount = 0;
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          const val = matrix[r][c] || '';
+          if (extractNormalizedTimeRange(val)) {
+            orarioCount++;
+          }
+        }
+        if (orarioCount >= 1) {
+          colIdxSessionOrario = c;
+          // Tipicamente nel foglio DHL/Ebilog:
+          // c-2 = Data (es. 09/07/2026), c-1 = Ore (es. 3), c = Orario (10:00-13:00)
+          // c+1 = Inserimento in piattaforma (es. 03/07/2026 o 18/09/2026) -> DA ESCLUDERE!
+          if (colIdxSessionOre === -1 && c >= 1) colIdxSessionOre = c - 1;
+          if (colIdxSessionDate === -1 && c >= 2) colIdxSessionDate = c - 2;
+          // Esclude la colonna successiva dell'orario (Inserimento in piattaforma)
+          excludedColumnIndices.add(c + 1);
+          break;
+        }
+      }
+    }
+
+    // 3c. Trova colonna Data se ancora non trovata
+    if (colIdxSessionDate === -1) {
+      for (let c = 0; c < 30; c++) {
+        if (excludedColumnIndices.has(c) || c === colIdxSessionOrario || c === colIdxCf) continue;
+        let dateCount = 0;
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          const val = matrix[r][c] || '';
+          if (isDateFormat(val)) {
+            const norm = normalizeItalianDate(val);
+            const yr = parseInt(norm.split('/')[2] || '0', 10);
+            if (yr >= 2024 && yr <= 2035) dateCount++;
+          }
+        }
+        if (dateCount >= 1) {
+          colIdxSessionDate = c;
+          break;
+        }
+      }
+    }
+
+    // 3d. Trova colonna Codice Corso (EBL...)
+    if (colIdxCodice === -1) {
+      for (let c = 0; c < 30; c++) {
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (/\b(EBL\w+)\b/i.test(matrix[r][c] || '')) {
+            colIdxCodice = c;
+            break;
+          }
+        }
+        if (colIdxCodice !== -1) break;
+      }
+    }
+
+    // 3e. Trova colonna Sede
+    if (colIdxSede === -1) {
+      for (let c = 0; c < 30; c++) {
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (isAddress(matrix[r][c] || '')) {
+            colIdxSede = c;
+            break;
+          }
+        }
+        if (colIdxSede !== -1) break;
+      }
+    }
+
+    // 3f. Trova colonna Modalità
+    if (colIdxModalita === -1) {
+      for (let c = 0; c < 30; c++) {
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (MODALITA_FORMATIVA_REGEX.test((matrix[r][c] || '').trim())) {
+            colIdxModalita = c;
+            break;
+          }
+        }
+        if (colIdxModalita !== -1) break;
+      }
+    }
+
+    // 3g. Se manca intestazione ma c'è il codice EBL..., inferisci Ore Totali (col precedente) e Titolo Corso
+    if (headerRowIndex === -1 && colIdxCodice >= 1) {
+      if (colIdxOreTotali === -1 && colIdxCodice >= 1) {
+        const prevCol = colIdxCodice - 1;
+        const firstVal = (matrix[0]?.[prevCol] || '').trim();
+        if (/^\d{1,3}$/.test(firstVal)) {
+          const n = parseInt(firstVal, 10);
+          if (n >= 1 && n <= 300) {
+            colIdxOreTotali = prevCol;
+          }
+        }
+      }
+      if (colIdxTitolo === -1) {
+        for (let c = 0; c < colIdxCodice; c++) {
+          if (c === colIdxOreTotali) continue;
+          const val = (matrix[0]?.[c] || '').trim();
+          if (
+            val.length >= 4 &&
+            !/^\d+$/.test(val) &&
+            !isDateFormat(val) &&
+            !isLikelyCodiceFiscale(val) &&
+            !isAddress(val) &&
+            !isCompanyName(val) &&
+            !MODALITA_FORMATIVA_REGEX.test(val)
+          ) {
+            colIdxTitolo = c;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // 4. ESTRAZIONE DATI RIGA PER RIGA
+  const startRow = headerRowIndex !== -1 ? headerRowIndex + 1 : 0;
+
+  for (let r = startRow; r < matrix.length; r++) {
+    const parts = matrix[r];
+    if (!parts || parts.length === 0 || !parts.some((p) => p.trim().length > 0)) {
+      continue;
+    }
+
+    // A. ESTRAZIONE CORSO (Dati generali)
+    if (!result.numeroAzione && parts[0] && /^\d+$/.test(parts[0].trim())) {
+      result.numeroAzione = parts[0].trim();
+    }
+
+    if (!result.codiceCorso && colIdxCodice !== -1 && parts[colIdxCodice]) {
+      const match = parts[colIdxCodice].match(/\b(EBL\w+)\b/i);
+      if (match) result.codiceCorso = match[1].toUpperCase();
+    }
+
+    if (!result.titoloCorso && colIdxTitolo !== -1 && parts[colIdxTitolo]) {
+      const t = parts[colIdxTitolo].trim();
+      if (t.length >= 4 && !isAddress(t) && !isCompanyName(t)) {
+        result.titoloCorso = t;
+      }
+    }
+
+    if (result.oreTotali === undefined && colIdxOreTotali !== -1 && parts[colIdxOreTotali]) {
+      const ot = parseInt(parts[colIdxOreTotali].trim(), 10);
+      if (!isNaN(ot) && ot > 0 && ot <= 300) {
+        result.oreTotali = ot;
+      }
+    }
+
+    if (!result.indirizzoSede && colIdxSede !== -1 && parts[colIdxSede]) {
+      const rawSede = parts[colIdxSede].trim();
+      if (rawSede && !isLikelyCodiceFiscale(rawSede) && !isDateFormat(rawSede) && !/^\d+$/.test(rawSede)) {
+        const ext = extractAziendaAndSede(rawSede);
+        result.indirizzoSede = ext.sede;
+        if (ext.azienda && !result.aziendaNome) result.aziendaNome = ext.azienda.toUpperCase();
+      }
+    }
+
+    if (!result.modalitaFormativa && colIdxModalita !== -1 && parts[colIdxModalita]) {
+      const m = parts[colIdxModalita].trim().toUpperCase();
+      if (MODALITA_FORMATIVA_REGEX.test(m)) {
+        result.modalitaFormativa = m;
+      }
+    }
+
+    if (!result.docente && colIdxDocente !== -1 && parts[colIdxDocente]) {
+      const d = cleanDocenteName(parts[colIdxDocente]);
+      if (d.length >= 3) {
+        result.docente = d;
+      }
+    }
+
+    // Se non ancora trovati tramite colonna fissa, cerca nelle celle
+    for (let c = 0; c < parts.length; c++) {
+      const val = parts[c]?.trim();
+      if (!val) continue;
+
+      if (!result.codiceCorso && /\b(EBL\w+)\b/i.test(val)) {
+        const m = val.match(/\b(EBL\w+)\b/i);
+        if (m) result.codiceCorso = m[1].toUpperCase();
+      }
+
+      if (!result.indirizzoSede && isAddress(val)) {
+        const ext = extractAziendaAndSede(val);
+        result.indirizzoSede = ext.sede;
+        if (ext.azienda && !result.aziendaNome) result.aziendaNome = ext.azienda.toUpperCase();
+      }
+
+      if (!result.aziendaNome && isCompanyName(val) && !isAddress(val)) {
+        result.aziendaNome = val.toUpperCase();
+      }
+
+      if (!result.modalitaFormativa && MODALITA_FORMATIVA_REGEX.test(val)) {
+        result.modalitaFormativa = val.toUpperCase();
+      }
+
+      // Riconoscimento Titolo Corso flessibile (es. "AGGIORNAMENTO ADDETTI...", "ADDETTI ALLA CONDUZIONE...")
+      if (!result.titoloCorso &&
+          val.length >= 8 &&
+          !isAddress(val) &&
+          !isCompanyName(val) &&
+          !isLikelyCodiceFiscale(val) &&
+          !isDateFormat(val) &&
+          !/^\d+$/.test(val) &&
+          !extractNormalizedTimeRange(val) &&
+          !/\d{1,2}[:.]\d{2}/.test(val) &&
+          !MODALITA_FORMATIVA_REGEX.test(val) &&
+          !/^(?:RICEVUTO|CONFERMATO)$/i.test(val)) {
+        if (/\b(?:corso|addetti|formazione|sicurezza|aggiornamento|carrelli|antincendio|primo\s*soccorso|rls|rspp|preposti|dirigenti|haccp)\b/i.test(val)) {
+          result.titoloCorso = val.replace(/^(?:titolo(?:\s+corso|\s+azione)?|corso)\s*[:=-]\s*/i, '').trim();
+        }
+      }
+
+      // Docente
+      if (!result.docente &&
+          val !== result.titoloCorso &&
+          !isAddress(val) &&
+          !isCompanyName(val) &&
+          !isLikelyCodiceFiscale(val) &&
+          !isDateFormat(val) &&
+          !/^\d+$/.test(val) &&
+          !extractNormalizedTimeRange(val) &&
+          !/\d{1,2}[:.]\d{2}/.test(val) &&
+          !MODALITA_FORMATIVA_REGEX.test(val)) {
+        const cleaned = cleanDocenteName(val);
+        const words = cleaned.split(/\s+/).filter(Boolean);
+        if (words.length >= 2 && words.length <= 4 && /^[A-Za-zÀ-ÿ\s'-]+$/.test(cleaned) && cleaned.length >= 4 && cleaned.length <= 35) {
+          if (!/\b(?:presenza|telepresenza|videoconferenza|fad|aula|dhl|ebilog|bando|corso|addetti|ricevuto|confermato|effettivi|previsti)\b/i.test(cleaned)) {
+            result.docente = cleaned;
+          }
+        }
+      }
+    }
+
+    // B. ESTRAZIONE SESSIONI DIDATTICHE
+    // Leggiamo la sessione didattica se presente su questa riga
+    let sessDate = '';
+    let sessOre = 0;
+    let sessOrario = '';
+
+    if (colIdxSessionDate !== -1 && parts[colIdxSessionDate]) {
+      const rawD = parts[colIdxSessionDate].trim();
+      if (isDateFormat(rawD)) {
+        const normD = normalizeItalianDate(rawD);
+        const yr = parseInt(normD.split('/')[2] || '0', 10);
+        if (yr >= 2024 && yr <= 2035) {
+          sessDate = normD;
+        }
+      }
+    }
+
+    if (colIdxSessionOrario !== -1 && parts[colIdxSessionOrario]) {
+      const normalizedTime = extractNormalizedTimeRange(parts[colIdxSessionOrario].trim());
+      if (normalizedTime) {
+        sessOrario = normalizedTime;
+      }
+    }
+
+    if (colIdxSessionOre !== -1 && parts[colIdxSessionOre]) {
+      const oreNum = parseInt(parts[colIdxSessionOre].trim(), 10);
+      if (!isNaN(oreNum) && oreNum >= 1 && oreNum <= 12) {
+        sessOre = oreNum;
+      }
+    }
+
+    // Se la riga non aveva colonna fissa per l'orario, cerchiamo un orario esplicito sulla riga
+    if (sessDate && !sessOrario) {
+      for (let c = 0; c < parts.length; c++) {
+        if (c === colIdxSessionDate || excludedColumnIndices.has(c)) continue;
+        const normalizedTime = extractNormalizedTimeRange(parts[c] || '');
+        if (normalizedTime) {
+          sessOrario = normalizedTime;
+          break;
+        }
+      }
+    }
+
+    // Se abbiamo trovato una sessione valida:
+    if (sessDate) {
+      const fascia = sessOrario ? determineFascia(sessOrario) : 'MATTINO';
+      const finalOrario = sessOrario || (fascia === 'MATTINO' ? '09:00-13:00' : '14:00-18:00');
+      const finalOre = sessOre > 0 ? sessOre : 4;
+      const key = `${sessDate}_${finalOrario}`;
+
+      if (!sessionKeysSet.has(key)) {
+        sessionKeysSet.add(key);
+        extractedSessions.push({
+          id: `sess-${extractedSessions.length + 1}`,
+          data: sessDate,
+          ore: finalOre,
+          orario: finalOrario,
+          fascia,
+          docente: result.docente || '',
+        });
+      }
+    }
+
+    // C. ESTRAZIONE PARTECIPANTE SULLA STESSA RIGA
+    let foundCf = '';
+    let foundCognome = '';
+    let foundNome = '';
+    let matchedViaColumnLayout = false;
+
+    // Metodo 1: dalle colonne identificate (supporta CF a 16 caratteri, CF incompleti a 15 caratteri, o righe con solo Cognome+Nome)
+    if (colIdxCf !== -1) {
+      const cfCell = (parts[colIdxCf] || '').trim();
+      const cognomeCell = colIdxCognome !== -1 ? (parts[colIdxCognome] || '').trim() : '';
+      const nomeCell = colIdxNome !== -1 ? (parts[colIdxNome] || '').trim() : '';
+
+      if (isLikelyCodiceFiscale(cfCell)) {
+        foundCf = cfCell.replace(/\s+/g, '').toUpperCase();
+        foundCognome = cognomeCell.toUpperCase();
+        foundNome = nomeCell.toUpperCase();
+        matchedViaColumnLayout = true;
+      } else if (cognomeCell && nomeCell) {
+        // Anche se il CF in Excel è mancante o troppo corto/errato, non perdere l'allievo se Cognome e Nome sono valorizzati nella colonna corretta
+        const cleanCfCandidate = cfCell.replace(/\s+/g, '').toUpperCase();
+        foundCf = /^[A-Z0-9]{6,17}$/i.test(cleanCfCandidate) && /\d/.test(cleanCfCandidate) ? cleanCfCandidate : '';
+        foundCognome = cognomeCell.toUpperCase();
+        foundNome = nomeCell.toUpperCase();
+        matchedViaColumnLayout = true;
+      }
+    }
+
+    // Metodo 2: scansione di tutte le celle per Codice Fiscale (prima completo 16, poi parziale 15/12-17)
+    if (!matchedViaColumnLayout) {
+      let cfIdx = parts.findIndex((p) => isCodiceFiscale(p));
+      if (cfIdx === -1) {
+        cfIdx = parts.findIndex((p) => isLikelyCodiceFiscale(p));
+      }
+      if (cfIdx !== -1) {
+        foundCf = parts[cfIdx].replace(/\s+/g, '').toUpperCase();
+        // Cerca a ritroso prima del CF cognome e nome
+        const prevTokens: string[] = [];
+        for (let c = cfIdx - 1; c >= 0; c--) {
+          const val = parts[c]?.trim();
+          if (!val) continue;
+          if (isAddress(val) || isCompanyName(val) || isDateFormat(val) || /^\d{1,2}[:.]\d{2}/.test(val)) break;
+          prevTokens.unshift(val);
+          if (prevTokens.length >= 2) break;
+        }
+
+        if (prevTokens.length >= 2) {
+          foundCognome = prevTokens[0].toUpperCase();
+          foundNome = prevTokens[1].toUpperCase();
+        } else if (prevTokens.length === 1) {
+          const words = prevTokens[0].split(/\s+/).filter(Boolean);
+          foundCognome = words[0]?.toUpperCase() || '';
+          foundNome = words.slice(1).join(' ').toUpperCase() || '';
+        }
+      }
+    }
+
+    // Validazione partecipante: non deve essere azienda, indirizzo, intestazione o contenere cifre nel cognome
+    if (foundCognome && (foundCf || (matchedViaColumnLayout && foundNome))) {
+      const isHeaderOrNoise = /^(?:cognome|nome|nominativo|allievo|partecipante|totale|note|codice\s*fiscale|cf)$/i.test(foundCognome) ||
+        /^(?:cognome|nome|nominativo|allievo|partecipante|totale|note)$/i.test(foundNome);
+      const isValid =
+        !isHeaderOrNoise &&
+        !isAddress(foundCognome) &&
+        !isCompanyName(foundCognome) &&
+        !/\d/.test(foundCognome) &&
+        !/\d/.test(foundNome) &&
+        !MODALITA_FORMATIVA_REGEX.test(foundCognome) &&
+        !/\b(?:presenza|telepresenza|fad|aula|ricevuto|ebilog|dhl|aggiornamento|antincendio)\b/i.test(foundCognome) &&
+        (isLikelyCodiceFiscale(foundCf) || !/\bcorso\b/i.test(foundCognome));
+
+      const fullNameKey = `${foundCognome} ${foundNome}`.toLowerCase();
+      const isDuplicate = foundCf ? participantCfSet.has(foundCf) : participantNamesSet.has(fullNameKey);
+
+      if (isValid && !isDuplicate) {
+        if (foundCf) {
+          participantCfSet.add(foundCf);
+        }
+        extractedParticipants.push({
+          id: `all-${extractedParticipants.length + 1}`,
+          cognome: foundCognome,
+          nome: foundNome,
+          codiceFiscale: foundCf,
+        });
+        participantNamesSet.add(fullNameKey);
+        if (foundNome) {
+          participantNamesSet.add(`${foundNome} ${foundCognome}`.toLowerCase());
+        }
+      }
+    }
+  }
+
+  // Se abbiamo trovato partecipanti, verifichiamo che il docente non sia uno di essi
+  if (result.docente && participantNamesSet.has(result.docente.toLowerCase())) {
+    // Se era stato scambiato per docente un partecipante, rimuoviamolo
+    result.docente = '';
+  }
+
+  // Risultati allievi e sessioni
+  if (extractedParticipants.length > 0) {
+    result.partecipanti = extractedParticipants;
+  }
+
+  if (extractedSessions.length > 0) {
+    result.sessioni = extractedSessions;
+    if (result.oreTotali === undefined || result.oreTotali === 0) {
+      result.oreTotali = extractedSessions.reduce((acc, s) => acc + s.ore, 0);
+    }
+    result.periodo = calculatePeriodo(extractedSessions);
+  }
+
+  // Assegna il docente principale a tutte le sessioni se non già specificato
+  if (result.docente && result.sessioni) {
+    result.sessioni.forEach((s) => {
+      if (!s.docente) s.docente = result.docente;
+    });
+  }
+
+  return result;
+}
