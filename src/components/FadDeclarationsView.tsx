@@ -47,9 +47,10 @@ import {
   normalizeItalianDate,
 } from '../utils/excelParser';
 import {
-  getUserStorageItem,
-  setUserStorageItem,
-} from '../utils/userProfiles';
+  CompanyOption,
+  getStoredItem,
+  setStoredItem,
+} from '../utils/companies';
 
 const INITIAL_PARTICIPANTS: ParsedParticipant[] = [
   {
@@ -62,22 +63,38 @@ const INITIAL_PARTICIPANTS: ParsedParticipant[] = [
 ];
 
 interface FadDeclarationsViewProps {
-  userId?: string;
+  selectedCompany: CompanyOption;
+  companyApplyVersion: number;
 }
 
-export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewProps) {
+function formatCompanyForFad(company: CompanyOption): string {
+  return `${company.name} – ID ${company.planCode}`;
+}
+
+export function FadDeclarationsView({
+  selectedCompany,
+  companyApplyVersion,
+}: FadDeclarationsViewProps) {
   const [participants, setParticipants] = useState<ParsedParticipant[]>(() =>
-    getUserStorageItem<ParsedParticipant[]>(userId, 'fad_participants', INITIAL_PARTICIPANTS)
+    getStoredItem<ParsedParticipant[]>('fad_participants', INITIAL_PARTICIPANTS)
   );
   const [previewIndex, setPreviewIndex] = useState(0);
 
-  const [templateConfig, setTemplateConfig] = useState<FadTemplateConfig>(() =>
-    getUserStorageItem<FadTemplateConfig>(userId, 'fad_template_config', DEFAULT_FAD_CONFIG)
-  );
+  const [templateConfig, setTemplateConfig] = useState<FadTemplateConfig>(() => {
+    const saved = getStoredItem<FadTemplateConfig>('fad_template_config', DEFAULT_FAD_CONFIG);
+    return {
+      ...saved,
+      pianoAziendale: formatCompanyForFad(selectedCompany),
+    };
+  });
   const [showTemplateModal, setShowTemplateModal] = useState(false);
-  const [editingConfig, setEditingConfig] = useState<FadTemplateConfig>(() =>
-    getUserStorageItem<FadTemplateConfig>(userId, 'fad_template_config', DEFAULT_FAD_CONFIG)
-  );
+  const [editingConfig, setEditingConfig] = useState<FadTemplateConfig>(() => {
+    const saved = getStoredItem<FadTemplateConfig>('fad_template_config', DEFAULT_FAD_CONFIG);
+    return {
+      ...saved,
+      pianoAziendale: formatCompanyForFad(selectedCompany),
+    };
+  });
 
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'info' | 'success' | 'error' } | null>(null);
   const [batchDate, setBatchDate] = useState(DEFAULT_DATA_FINE_CORSO);
@@ -89,24 +106,28 @@ export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewPr
   const [pasteText, setPasteText] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Ricarica i dati dell'operatore quando cambia utente
+  // Salva automaticamente le modifiche in localStorage
   useEffect(() => {
-    const loadedParts = getUserStorageItem<ParsedParticipant[]>(userId, 'fad_participants', INITIAL_PARTICIPANTS);
-    const loadedConfig = getUserStorageItem<FadTemplateConfig>(userId, 'fad_template_config', DEFAULT_FAD_CONFIG);
-    setParticipants(loadedParts);
-    setTemplateConfig(loadedConfig);
-    setEditingConfig(loadedConfig);
-    setPreviewIndex(0);
-  }, [userId]);
-
-  // Salva automaticamente le modifiche per l'operatore attivo
-  useEffect(() => {
-    setUserStorageItem(userId, 'fad_participants', participants);
-  }, [userId, participants]);
+    setStoredItem('fad_participants', participants);
+  }, [participants]);
 
   useEffect(() => {
-    setUserStorageItem(userId, 'fad_template_config', templateConfig);
-  }, [userId, templateConfig]);
+    setStoredItem('fad_template_config', templateConfig);
+  }, [templateConfig]);
+
+  // Compila automaticamente azienda e ID quando l'utente seleziona un'azienda dal selezionatore
+  useEffect(() => {
+    if (companyApplyVersion === 0) return;
+    const formatted = formatCompanyForFad(selectedCompany);
+    setTemplateConfig((prev) => ({
+      ...prev,
+      pianoAziendale: formatted,
+    }));
+    setEditingConfig((prev) => ({
+      ...prev,
+      pianoAziendale: formatted,
+    }));
+  }, [companyApplyVersion, selectedCompany]);
 
   const showToast = (text: string, type: 'info' | 'success' | 'error' = 'info') => {
     setToastMessage({ text, type });
@@ -157,14 +178,17 @@ export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewPr
 
   const handleSaveTemplateConfig = () => {
     setTemplateConfig(editingConfig);
-    setUserStorageItem(userId, 'fad_template_config', editingConfig);
+    setStoredItem('fad_template_config', editingConfig);
     setShowTemplateModal(false);
     showToast(`Modello "${editingConfig.titoloCorso}" salvato e attivo!`, 'success');
   };
 
   const handleResetToPresetDefault = () => {
-    setEditingConfig(DEFAULT_FAD_CONFIG);
-    showToast('Ripristinati i valori ufficiali DHL dello screenshot.', 'info');
+    setEditingConfig({
+      ...DEFAULT_FAD_CONFIG,
+      pianoAziendale: formatCompanyForFad(selectedCompany),
+    });
+    showToast('Ripristinati i valori predefiniti per l\'azienda selezionata.', 'info');
   };
 
   const applyPastedExcelData = (text: string, targetRowIndex: number = 0) => {
@@ -480,7 +504,7 @@ export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewPr
   };
 
   return (
-    <div className="space-y-4 font-sans text-slate-800">
+    <div className="space-y-5 font-sans text-slate-800">
       {/* Toast Notifiche */}
       {toastMessage && (
         <div className="fixed top-14 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none animate-in fade-in slide-in-from-top-2 duration-200">
@@ -503,26 +527,23 @@ export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewPr
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* PASSO 2: INCOLLA I PARTECIPANTI DA EXCEL (SEMPLICE & DIRETTO)             */}
-      {/* ========================================================================= */}
-      <section className="bg-emerald-50/60 border-2 border-emerald-300/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
-        <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-full bg-emerald-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-xs">
+      {/* PASSO 2: INCOLLA I PARTECIPANTI DA EXCEL */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
+        <div className="flex items-center gap-3">
+          <span className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
             2
           </span>
           <div>
-            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
               Passo 2: Incolla i partecipanti da Excel
             </h2>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-500">
               Copia la lista (Cognome, Nome, Codice Fiscale, Data fine corso) dal tuo Excel e incollala nel riquadro sottostante premendo <strong>Ctrl+V</strong>
             </p>
           </div>
         </div>
 
-        {/* Area di testo per incollare direttamente con Ctrl+V */}
-        <div className="bg-white p-3.5 rounded-xl border border-emerald-200 space-y-2">
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
           <textarea
             ref={textareaRef}
             value={pasteText}
@@ -537,11 +558,11 @@ export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewPr
             }}
             placeholder="Clicca qui e premi Ctrl+V sulla tastiera per incollare la lista dei partecipanti copiata da Excel..."
             rows={3}
-            className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 resize-none shadow-2xs"
+            className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 resize-none"
           />
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <span className="text-[11px] text-slate-500">
-              💡 Clicca nel riquadro e premi <strong>Ctrl+V</strong> sulla tastiera per inserire i dati
+            <span className="text-xs text-slate-500">
+              Premi <strong className="text-slate-700">Ctrl+V</strong> dopo aver copiato le righe da Excel
             </span>
             {pasteText && (
               <button
@@ -550,7 +571,7 @@ export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewPr
                   applyPastedExcelData(pasteText, 0);
                   setPasteText('');
                 }}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg cursor-pointer transition-colors shadow-2xs"
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors"
               >
                 Elabora Dati Incollati
               </button>
@@ -558,30 +579,31 @@ export function FadDeclarationsView({ userId = 'user_1' }: FadDeclarationsViewPr
           </div>
         </div>
 
-        {/* Badge di Riepilogo Rassicurante */}
-        <div className="bg-white/90 border border-emerald-200 rounded-xl p-3 flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
-          <span className="font-bold text-slate-700 flex items-center gap-1">
-            <Check className="w-4 h-4 text-emerald-600" /> Dati caricati:
+        {/* Riepilogo Dati Caricati */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-slate-600">
+          <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+            <Check className="w-3.5 h-3.5 text-emerald-600" />
+            Dati attivi:
           </span>
-          <span className="inline-flex items-center gap-1 bg-emerald-100/80 text-emerald-900 font-bold px-2.5 py-1 rounded-lg">
-            <Users className="w-3.5 h-3.5 text-emerald-700" />
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 tabular-nums">
+            <Users className="w-3.5 h-3.5 text-slate-400" />
             {participants.length} {participants.length === 1 ? 'Partecipante' : 'Partecipanti'}
           </span>
-          <span className="inline-flex items-center gap-1 bg-blue-100/80 text-blue-900 font-bold px-2.5 py-1 rounded-lg">
-            <BookOpen className="w-3.5 h-3.5 text-blue-700" />
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+            <BookOpen className="w-3.5 h-3.5 text-slate-400" />
             {templateConfig.titoloCorso} ({templateConfig.durataOre || '6 ore'})
           </span>
-          <span className="inline-flex items-center gap-1 bg-slate-100 text-slate-800 font-semibold px-2.5 py-1 rounded-lg">
-            <Building2 className="w-3.5 h-3.5 text-slate-600" />
-            {templateConfig.pianoAziendale || 'DHL EXPRESS (Italy) Srl – ID 1.072'}
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+            <Building2 className="w-3.5 h-3.5 text-slate-400" />
+            {templateConfig.pianoAziendale}
           </span>
         </div>
       </section>
 
-      {/* ========================================================================= */}
-      {/* PASSO 3: SCARICA LE DICHIARAZIONI WORD (ZERO CONFUSIONE)                  */}
-      {/* ========================================================================= */}
-      <section className="bg-white border-2 border-blue-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+      {/* PASSO 3: SCARICA LE DICHIARAZIONI WORD */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2.5">
             <span className="w-7 h-7 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-xs">

@@ -12,8 +12,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  ClipboardPaste,
-  Table,
   SlidersHorizontal,
   Globe,
   Calendar,
@@ -52,11 +50,14 @@ import {
 import { decodeCodiceFiscale } from '../utils/codiceFiscale';
 import { downloadBlobAsFile } from '../utils/docxEngine';
 import {
-  getUserStorageItem,
-  setUserStorageItem,
-} from '../utils/userProfiles';
+  CompanyOption,
+  findCompanyByName,
+  findCompanyByPlanCode,
+  getStoredItem,
+  setStoredItem,
+} from '../utils/companies';
 
-// Dati predefiniti specifici per il Registro Individuale Interaziendale (1:1 con desiderata image_ab17bb3b.png)
+// Dati predefiniti specifici per il Registro Individuale Interaziendale
 const DEFAULT_INTERAZIENDALE_COURSE_DATA: RegisterCourseData = {
   numeroAzione: '278',
   titoloCorso: 'AGGIORNAMENTO ADDETTI ANTINCENDIO LIVELLO 2',
@@ -65,7 +66,7 @@ const DEFAULT_INTERAZIENDALE_COURSE_DATA: RegisterCourseData = {
   periodo: '08/10/2026',
   modalitaFormativa: 'PRESENZA',
   indirizzoSede: 'Dalmine (BG)',
-  aziendaNome: 'DHL EXPRESS (Italy) Srl',
+  aziendaNome: 'DHL EXPRESS (ITALY) S.R.L.',
   codicePianoFormativo: '1.072',
   bandoAnno: 'BANDO PER LA FORMAZIONE DEI LAVORATORI DELLE AZIENDE ADERENTI 2026',
   docente: '', // Non presente nei registri individuali
@@ -94,18 +95,29 @@ const DEFAULT_INTERAZIENDALE_COURSE_DATA: RegisterCourseData = {
 };
 
 interface InteraziendaleRegisterViewProps {
-  userId?: string;
+  selectedCompany: CompanyOption;
+  companyApplyVersion: number;
+  onCompanyDetected?: (company: CompanyOption) => void;
 }
 
-export function InteraziendaleRegisterView({ userId = 'user_1' }: InteraziendaleRegisterViewProps) {
-  const [data, setData] = useState<RegisterCourseData>(() =>
-    getUserStorageItem<RegisterCourseData>(userId, 'interaziendale_data', DEFAULT_INTERAZIENDALE_COURSE_DATA)
-  );
+export function InteraziendaleRegisterView({
+  selectedCompany,
+  companyApplyVersion,
+  onCompanyDetected,
+}: InteraziendaleRegisterViewProps) {
+  const [data, setData] = useState<RegisterCourseData>(() => {
+    const saved = getStoredItem<RegisterCourseData>('interaziendale_data', DEFAULT_INTERAZIENDALE_COURSE_DATA);
+    return {
+      ...saved,
+      aziendaNome: selectedCompany.name,
+      codicePianoFormativo: selectedCompany.planCode,
+    };
+  });
   const [platformConfig, setPlatformConfig] = useState<IndividualPlatformConfig>(() =>
-    getUserStorageItem<IndividualPlatformConfig>(userId, 'interaziendale_platform', DEFAULT_PLATFORM_CONFIG)
+    getStoredItem<IndividualPlatformConfig>('interaziendale_platform', DEFAULT_PLATFORM_CONFIG)
   );
   const [interaziendaleConfig, setInteraziendaleConfig] = useState<InteraziendaleConfig>(() =>
-    getUserStorageItem<InteraziendaleConfig>(userId, 'interaziendale_config', DEFAULT_INTERAZIENDALE_CONFIG)
+    getStoredItem<InteraziendaleConfig>('interaziendale_config', DEFAULT_INTERAZIENDALE_CONFIG)
   );
   const [currentParticipantIndex, setCurrentParticipantIndex] = useState<number>(0);
   const [previewPage, setPreviewPage] = useState<1 | 2>(1);
@@ -113,30 +125,31 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [activeFormTab, setActiveFormTab] = useState<'percorso' | 'autocertificazione' | 'piattaforma' | 'sessioni' | 'allievi'>('percorso');
-  const [isPasteBoxOpen, setIsPasteBoxOpen] = useState<boolean>(false);
   const [isManualEditOpen, setIsManualEditOpen] = useState<boolean>(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Carica i dati dell'utente quando cambia userId
+  // Salva automaticamente i dati in localStorage
   useEffect(() => {
-    setData(getUserStorageItem<RegisterCourseData>(userId, 'interaziendale_data', DEFAULT_INTERAZIENDALE_COURSE_DATA));
-    setPlatformConfig(getUserStorageItem<IndividualPlatformConfig>(userId, 'interaziendale_platform', DEFAULT_PLATFORM_CONFIG));
-    setInteraziendaleConfig(getUserStorageItem<InteraziendaleConfig>(userId, 'interaziendale_config', DEFAULT_INTERAZIENDALE_CONFIG));
-    setCurrentParticipantIndex(0);
-  }, [userId]);
-
-  // Salva automaticamente i dati nelle preferenze isolate dell'utente attivo
-  useEffect(() => {
-    setUserStorageItem(userId, 'interaziendale_data', data);
-  }, [userId, data]);
+    setStoredItem('interaziendale_data', data);
+  }, [data]);
 
   useEffect(() => {
-    setUserStorageItem(userId, 'interaziendale_platform', platformConfig);
-  }, [userId, platformConfig]);
+    setStoredItem('interaziendale_platform', platformConfig);
+  }, [platformConfig]);
 
   useEffect(() => {
-    setUserStorageItem(userId, 'interaziendale_config', interaziendaleConfig);
-  }, [userId, interaziendaleConfig]);
+    setStoredItem('interaziendale_config', interaziendaleConfig);
+  }, [interaziendaleConfig]);
+
+  // Compila automaticamente azienda e ID quando l'utente seleziona un'azienda dal selezionatore
+  useEffect(() => {
+    if (companyApplyVersion === 0) return;
+    setData((prev) => ({
+      ...prev,
+      aziendaNome: selectedCompany.name,
+      codicePianoFormativo: selectedCompany.planCode,
+    }));
+  }, [companyApplyVersion, selectedCompany.name, selectedCompany.planCode]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -197,23 +210,6 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
     return () => window.removeEventListener('paste', handleWindowPaste);
   }, [data]);
 
-  // Incolla direttamente dagli appunti di sistema
-  const handlePasteFromClipboardDirect = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text || !text.trim()) {
-        showToast('Nessun testo trovato negli appunti. Copia prima le celle da Excel.');
-        return;
-      }
-      handleProcessExcelPaste(text);
-    } catch {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-      }
-      showToast('Premi Ctrl+V nel riquadro per incollare le celle copiate.');
-    }
-  };
-
   // Elabora il testo incollato da Excel
   const handleProcessExcelPaste = (rawText: string) => {
     if (!rawText.trim()) return;
@@ -227,9 +223,24 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
         ? parsed.oreTotali
         : data.oreTotali;
 
-      // Sede o luogo del corso: se presente, va incollata sotto la voce "Piattaforma"
+      // Sede o luogo del corso: se presente, va incollata sotto la voce "Piattaforma/Sede"
       const parsedSede = parsed.indirizzoSede || data.indirizzoSede || '';
       const lastSessionDate = parsedSessions[parsedSessions.length - 1]?.data || data.sessioni[data.sessioni.length - 1]?.data || '';
+
+      // Riconoscimento automatico azienda e ID dal catalogo se presenti nei dati incollati
+      const matchedCompany =
+        findCompanyByName(parsed.aziendaNome) ||
+        findCompanyByPlanCode(parsed.codicePianoFormativo);
+      if (matchedCompany && onCompanyDetected) {
+        onCompanyDetected(matchedCompany);
+      }
+
+      const resolvedAziendaNome = matchedCompany
+        ? matchedCompany.name
+        : parsed.aziendaNome || data.aziendaNome;
+      const resolvedCodicePiano = matchedCompany
+        ? matchedCompany.planCode
+        : parsed.codicePianoFormativo || data.codicePianoFormativo;
 
       // Manteniamo o aggiorniamo i dati del corso
       const updatedData: RegisterCourseData = {
@@ -241,8 +252,8 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
         periodo: parsed.periodo || data.periodo,
         modalitaFormativa: parsed.modalitaFormativa || data.modalitaFormativa,
         indirizzoSede: parsedSede,
-        aziendaNome: parsed.aziendaNome || data.aziendaNome,
-        codicePianoFormativo: parsed.codicePianoFormativo || data.codicePianoFormativo,
+        aziendaNome: resolvedAziendaNome,
+        codicePianoFormativo: resolvedCodicePiano,
         docente: '', // Non presente nei registri individuali
         tutor: parsed.tutor || data.tutor,
         coordinatore: parsed.coordinatore || data.coordinatore,
@@ -252,32 +263,33 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
       };
 
       // Aggiorna anche l'URL piattaforma se la sede incollata è un link web
+      let nextPlatform = platformConfig;
       if (parsed.indirizzoSede && isPlatformUrl(parsed.indirizzoSede)) {
-        setPlatformConfig((prev) => ({
-          ...prev,
-          indirizzoUrl: parsed.indirizzoSede || prev.indirizzoUrl,
-        }));
+        nextPlatform = {
+          ...platformConfig,
+          indirizzoUrl: parsed.indirizzoSede || platformConfig.indirizzoUrl,
+        };
+        setPlatformConfig(nextPlatform);
       }
 
       // Aggiorna automaticamente luogo e data per la dichiarazione (Pag. 2): SOLO la città e data ultimo giorno
       const parsedCity = extractOnlyCity(parsedSede);
       const effectiveLastDate = lastSessionDate || (parsedSessions.length > 0 ? parsedSessions[parsedSessions.length - 1].data : '08/10/2026');
-      setInteraziendaleConfig((prev) => {
-        const existingCityRaw = prev.luogoDataDichiarazione.split(',')[0]?.trim() || '';
-        const existingCityClean =
-          existingCityRaw &&
-          !existingCityRaw.includes('(') &&
-          !existingCityRaw.includes('HSA') &&
-          !existingCityRaw.includes('Via') &&
-          !isPlatformUrl(existingCityRaw)
-            ? existingCityRaw
-            : 'Dalmine';
-        const finalCity = parsedCity || existingCityClean;
-        return {
-          ...prev,
-          luogoDataDichiarazione: `${finalCity}, ${effectiveLastDate}`,
-        };
-      });
+      const existingCityRaw = interaziendaleConfig.luogoDataDichiarazione.split(',')[0]?.trim() || '';
+      const existingCityClean =
+        existingCityRaw &&
+        !existingCityRaw.includes('(') &&
+        !existingCityRaw.includes('HSA') &&
+        !existingCityRaw.includes('Via') &&
+        !isPlatformUrl(existingCityRaw)
+          ? existingCityRaw
+          : 'Dalmine';
+      const finalCity = parsedCity || existingCityClean;
+      const nextInterConfig: InteraziendaleConfig = {
+        ...interaziendaleConfig,
+        luogoDataDichiarazione: `${finalCity}, ${effectiveLastDate}`,
+      };
+      setInteraziendaleConfig(nextInterConfig);
 
       setData(updatedData);
       setPasteText('');
@@ -354,10 +366,14 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
     }
   };
 
-  // Reset del corso
+  // Reset del corso mantenendo azienda e codice piano selezionati
   const handleResetCourse = () => {
     if (confirm('Vuoi davvero ripristinare i dati del registro interaziendale ai valori iniziali?')) {
-      setData(DEFAULT_INTERAZIENDALE_COURSE_DATA);
+      setData({
+        ...DEFAULT_INTERAZIENDALE_COURSE_DATA,
+        aziendaNome: selectedCompany.name,
+        codicePianoFormativo: selectedCompany.planCode,
+      });
       setPlatformConfig(DEFAULT_PLATFORM_CONFIG);
       setInteraziendaleConfig(DEFAULT_INTERAZIENDALE_CONFIG);
       setCurrentParticipantIndex(0);
@@ -367,7 +383,7 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
   };
 
   return (
-    <div className="space-y-4 font-sans text-slate-800">
+    <div className="space-y-5 font-sans text-slate-800">
       {/* Toast Notifiche */}
       {toastMessage && (
         <div className="fixed top-16 right-4 z-50 flex items-center gap-2 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-xl text-xs font-medium animate-in fade-in slide-in-from-top-2 duration-200">
@@ -376,26 +392,23 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* PASSO 2: INCOLLA I DATI DA EXCEL (SEMPLICE & DIRETTO PER LA SEGRETERIA)  */}
-      {/* ========================================================================= */}
-      <section className="bg-emerald-50/60 border-2 border-emerald-300/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
-        <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-full bg-emerald-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-xs">
+      {/* PASSO 2: INCOLLA I DATI DA EXCEL */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
+        <div className="flex items-center gap-3">
+          <span className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
             2
           </span>
           <div>
-            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
               Passo 2: Incolla i dati copiati da Excel
             </h2>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-500">
               Copia le celle della tabella da Excel e incollale nel riquadro sottostante premendo <strong>Ctrl+V</strong>
             </p>
           </div>
         </div>
 
-        {/* Area di testo per incollare direttamente con Ctrl+V */}
-        <div className="bg-white p-3.5 rounded-xl border border-emerald-200 space-y-2">
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
           <textarea
             ref={textareaRef}
             value={pasteText}
@@ -410,17 +423,17 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
             }}
             placeholder="Clicca qui e premi Ctrl+V sulla tastiera per incollare le celle copiate da Excel..."
             rows={3}
-            className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 resize-none shadow-2xs"
+            className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 resize-none"
           />
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <span className="text-[11px] text-slate-500">
-              💡 Clicca nel riquadro e premi <strong>Ctrl+V</strong> sulla tastiera per inserire i dati
+            <span className="text-xs text-slate-500">
+              Premi <strong className="text-slate-700">Ctrl+V</strong> dopo aver copiato le righe da Excel
             </span>
             {pasteText && (
               <button
                 type="button"
                 onClick={() => handleProcessExcelPaste(pasteText)}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg cursor-pointer transition-colors shadow-2xs"
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors"
               >
                 Elabora Dati Incollati
               </button>
@@ -428,35 +441,39 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
           </div>
         </div>
 
-        {/* Badge di Riepilogo Rassicurante sui Dati Attualmente Riconosciuti */}
-        <div className="bg-white/90 border border-emerald-200 rounded-xl p-3 flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
-          <span className="font-bold text-slate-700 flex items-center gap-1">
-            <Check className="w-4 h-4 text-emerald-600" /> Dati caricati:
+        {/* Riepilogo Dati Caricati */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-slate-600">
+          <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+            <Check className="w-3.5 h-3.5 text-emerald-600" />
+            Dati attivi:
           </span>
-          <span className="inline-flex items-center gap-1 bg-emerald-100/80 text-emerald-900 font-bold px-2.5 py-1 rounded-lg">
-            <Users className="w-3.5 h-3.5 text-emerald-700" />
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 tabular-nums">
+            <Users className="w-3.5 h-3.5 text-slate-400" />
             {participants.length} {participants.length === 1 ? 'Allievo' : 'Allievi'}
           </span>
-          <span className="inline-flex items-center gap-1 bg-blue-100/80 text-blue-900 font-bold px-2.5 py-1 rounded-lg">
-            <Calendar className="w-3.5 h-3.5 text-blue-700" />
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 tabular-nums">
+            <Calendar className="w-3.5 h-3.5 text-slate-400" />
             {data.sessioni.length} Sessioni ({data.oreTotali} ore)
           </span>
-          <span className="inline-flex items-center gap-1 bg-slate-100 text-slate-800 font-semibold px-2.5 py-1 rounded-lg">
-            <Building2 className="w-3.5 h-3.5 text-slate-600" />
-            {data.aziendaNome || 'Azienda non impostata'}
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+            <Building2 className="w-3.5 h-3.5 text-slate-400" />
+            {data.aziendaNome || 'Azienda non impostata'} ({data.codicePianoFormativo || '-'})
           </span>
           {data.indirizzoSede && (
-            <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-900 border border-amber-200 font-medium px-2 py-0.5 rounded-lg text-[11px]">
-              📍 Sede: {data.indirizzoSede}
-            </span>
+            <>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <span className="text-slate-600 truncate max-w-md">
+                Sede/Piattaforma: <strong className="text-slate-800 font-medium">{data.indirizzoSede}</strong>
+              </span>
+            </>
           )}
         </div>
       </section>
 
-      {/* ========================================================================= */}
-      {/* PASSO 3: SCARICA I DOCUMENTI PRONTI (ZERO CONFUSIONE)                     */}
-      {/* ========================================================================= */}
-      <section className="bg-white border-2 border-blue-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+      {/* PASSO 3: SCARICA I DOCUMENTI PRONTI */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2.5">
             <span className="w-7 h-7 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-xs">
@@ -1089,19 +1106,14 @@ export function InteraziendaleRegisterView({ userId = 'user_1' }: Interaziendale
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* 5. ANTEPRIMA ORIZZONTALE (LANDSCAPE A4) FEDELE 1:1 CON LE DUE PAGINE       */}
-      {/* ========================================================================= */}
-      <div className="bg-slate-100/90 p-3 sm:p-5 rounded-2xl border border-slate-200">
-        <div className="flex items-center justify-between pb-3">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-              Anteprima {previewPage === 1 ? 'Pagina 1: Foglio Firma' : 'Pagina 2: Autocertificazione'} (1:1 con il Word Scaricabile)
-            </h4>
-          </div>
+      {/* ANTEPRIMA ORIZZONTALE (LANDSCAPE A4) FEDELE 1:1 CON LE DUE PAGINE */}
+      <div className="bg-slate-200/60 p-3 sm:p-5 rounded-2xl border border-slate-200">
+        <div className="flex items-center justify-between pb-3 flex-wrap gap-2">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+            Anteprima {previewPage === 1 ? 'Pagina 1: Foglio Firma' : 'Pagina 2: Autocertificazione'} (1:1 con il Word)
+          </h4>
           <span className="text-[11px] text-slate-500 font-mono">
-            Formato A4 Orizzontale (Landscape) • Font Ufficiale Calibri
+            A4 Orizzontale · Calibri
           </span>
         </div>
 

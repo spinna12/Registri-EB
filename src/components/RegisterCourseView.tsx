@@ -16,12 +16,8 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  ClipboardPaste,
   Check,
   Layers,
-  Table,
-  ChevronUp,
-  ChevronDown,
   Building2,
 } from 'lucide-react';
 import {
@@ -38,35 +34,53 @@ import {
 import { generateRegisterDocx } from '../utils/registerDocxEngine';
 import { downloadBlobAsFile } from '../utils/docxEngine';
 import {
-  getUserStorageItem,
-  setUserStorageItem,
-} from '../utils/userProfiles';
+  CompanyOption,
+  findCompanyByName,
+  findCompanyByPlanCode,
+  getStoredItem,
+  setStoredItem,
+} from '../utils/companies';
 
 interface RegisterCourseViewProps {
-  userId?: string;
+  selectedCompany: CompanyOption;
+  companyApplyVersion: number;
+  onCompanyDetected?: (company: CompanyOption) => void;
 }
 
-export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProps) {
-  const [data, setData] = useState<RegisterCourseData>(() =>
-    getUserStorageItem<RegisterCourseData>(userId, 'registro_data', DEFAULT_REGISTER_DATA)
-  );
+export function RegisterCourseView({
+  selectedCompany,
+  companyApplyVersion,
+  onCompanyDetected,
+}: RegisterCourseViewProps) {
+  const [data, setData] = useState<RegisterCourseData>(() => {
+    const saved = getStoredItem<RegisterCourseData>('registro_data', DEFAULT_REGISTER_DATA);
+    return {
+      ...saved,
+      aziendaNome: selectedCompany.name,
+      codicePianoFormativo: `ID: ${selectedCompany.planCode}`,
+    };
+  });
   const [activePreviewPage, setActivePreviewPage] = useState<number>(1);
   const [pasteText, setPasteText] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [activeFormTab, setActiveFormTab] = useState<'percorso' | 'sessioni' | 'allievi' | 'tutto'>('percorso');
-  const [isPasteBoxOpen, setIsPasteBoxOpen] = useState<boolean>(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Ricarica i dati dell'operatore quando cambia userId
+  // Salva automaticamente le modifiche in localStorage
   useEffect(() => {
-    setData(getUserStorageItem<RegisterCourseData>(userId, 'registro_data', DEFAULT_REGISTER_DATA));
-  }, [userId]);
+    setStoredItem('registro_data', data);
+  }, [data]);
 
-  // Salva automaticamente le modifiche per l'operatore attivo
+  // Compila automaticamente azienda e ID quando l'utente seleziona un'azienda dal selezionatore
   useEffect(() => {
-    setUserStorageItem(userId, 'registro_data', data);
-  }, [userId, data]);
+    if (companyApplyVersion === 0) return;
+    setData((prev) => ({
+      ...prev,
+      aziendaNome: selectedCompany.name,
+      codicePianoFormativo: `ID: ${selectedCompany.planCode}`,
+    }));
+  }, [companyApplyVersion, selectedCompany.name, selectedCompany.planCode]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -102,31 +116,6 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
     return () => window.removeEventListener('paste', handleWindowPaste);
   }, [data]);
 
-  // Incolla direttamente dagli appunti di sistema
-  const handlePasteFromClipboardDirect = async () => {
-    try {
-      if (!navigator.clipboard?.readText) {
-        throw new Error('Clipboard API non supportata');
-      }
-      const text = await navigator.clipboard.readText();
-      if (!text || !text.trim()) {
-        showToast('Gli appunti sono vuoti. Copia prima le celle da Excel.');
-        setIsPasteBoxOpen(true);
-        setTimeout(() => textareaRef.current?.focus(), 50);
-        return;
-      }
-      handleProcessExcelPaste(text);
-    } catch {
-      // Se il browser blocca l'accesso diretto (normale in iframe per sicurezza):
-      setIsPasteBoxOpen(true);
-      setTimeout(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.select();
-      }, 50);
-      showToast('Premi Ctrl+V per incollare le celle copiate da Excel.');
-    }
-  };
-
   // Gestione dell'incolla blocco Excel
   const handleProcessExcelPaste = (textToParse: string) => {
     if (!textToParse.trim()) {
@@ -142,8 +131,15 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
     if (sessCount === 0 && partCount === 0 && !hasTitle && !hasCode && !parsed.docente && !parsed.indirizzoSede) {
       showToast('Nessun dato riconosciuto nel testo incollato. Assicurati di copiare le celle da Excel.');
       setPasteText(textToParse);
-      setIsPasteBoxOpen(true);
       return;
+    }
+
+    // Riconoscimento automatico azienda e ID dal catalogo se presenti nei dati incollati
+    const matchedCompany =
+      findCompanyByName(parsed.aziendaNome) ||
+      findCompanyByPlanCode(parsed.codicePianoFormativo);
+    if (matchedCompany && onCompanyDetected) {
+      onCompanyDetected(matchedCompany);
     }
 
     setData((prev) => ({
@@ -152,7 +148,10 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
       titoloCorso: parsed.titoloCorso || prev.titoloCorso,
       codiceCorso: parsed.codiceCorso || prev.codiceCorso,
       indirizzoSede: parsed.indirizzoSede || prev.indirizzoSede,
-      aziendaNome: parsed.aziendaNome || prev.aziendaNome,
+      aziendaNome: matchedCompany ? matchedCompany.name : parsed.aziendaNome || prev.aziendaNome,
+      codicePianoFormativo: matchedCompany
+        ? `ID: ${matchedCompany.planCode}`
+        : parsed.codicePianoFormativo || prev.codicePianoFormativo,
       docente: parsed.docente || prev.docente,
       modalitaFormativa: parsed.modalitaFormativa || prev.modalitaFormativa,
       oreTotali: parsed.oreTotali || prev.oreTotali,
@@ -189,7 +188,7 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
     }
   };
 
-  // Svuota per nuovo corso
+  // Svuota per nuovo corso mantenendo azienda e codice piano selezionati
   const handleClearForNewCourse = () => {
     setData({
       titoloCorso: '',
@@ -198,8 +197,8 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
       periodo: '',
       modalitaFormativa: 'PRESENZA',
       indirizzoSede: '',
-      aziendaNome: 'DHL EXPRESS (ITALY) SRL',
-      codicePianoFormativo: 'ID: 1.072',
+      aziendaNome: selectedCompany.name,
+      codicePianoFormativo: `ID: ${selectedCompany.planCode}`,
       bandoAnno: 'BANDO PER LA FORMAZIONE DEI LAVORATORI DELLE AZIENDE ADERENTI 2026',
       docente: '',
       tutor: '',
@@ -210,7 +209,6 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
     });
     setActivePreviewPage(1);
     setActiveFormTab('percorso');
-    setIsPasteBoxOpen(true);
     showToast('Nuovo corso avviato: pronto per incollare da Excel.');
   };
 
@@ -767,7 +765,7 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Toast Alert */}
       {toastMessage && (
         <div className="fixed top-14 right-4 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-xl border border-slate-700 text-xs flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
@@ -776,26 +774,23 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* PASSO 2: INCOLLA I DATI DA EXCEL (SEMPLICE & DIRETTO PER LA SEGRETERIA)  */}
-      {/* ========================================================================= */}
-      <section className="bg-emerald-50/60 border-2 border-emerald-300/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
-        <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-full bg-emerald-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-xs">
+      {/* PASSO 2: INCOLLA I DATI DA EXCEL */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
+        <div className="flex items-center gap-3">
+          <span className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
             2
           </span>
           <div>
-            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
               Passo 2: Incolla i dati copiati da Excel
             </h2>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-500">
               Copia la tabella del registro da Excel (corso, date, docenti e allievi) e incollala con <strong>Ctrl+V</strong> nel riquadro sottostante
             </p>
           </div>
         </div>
 
-        {/* Area di testo per incollare direttamente con Ctrl+V */}
-        <div className="bg-white p-3.5 rounded-xl border border-emerald-200 space-y-2">
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
           <textarea
             ref={textareaRef}
             rows={3}
@@ -810,17 +805,17 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
               }
             }}
             placeholder="Clicca qui e premi Ctrl+V sulla tastiera per incollare le celle copiate da Excel..."
-            className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 resize-none shadow-2xs"
+            className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 resize-none"
           />
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <span className="text-[11px] text-slate-500">
-              💡 Clicca nel riquadro e premi <strong>Ctrl+V</strong> sulla tastiera per inserire i dati
+            <span className="text-xs text-slate-500">
+              Premi <strong className="text-slate-700">Ctrl+V</strong> dopo aver copiato le righe da Excel
             </span>
             {pasteText && (
               <button
                 type="button"
                 onClick={() => handleProcessExcelPaste(pasteText)}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg cursor-pointer transition-colors shadow-2xs"
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors"
               >
                 Elabora Dati Incollati
               </button>
@@ -828,35 +823,39 @@ export function RegisterCourseView({ userId = 'user_1' }: RegisterCourseViewProp
           </div>
         </div>
 
-        {/* Badge di Riepilogo Rassicurante */}
-        <div className="bg-white/90 border border-emerald-200 rounded-xl p-3 flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
-          <span className="font-bold text-slate-700 flex items-center gap-1">
-            <Check className="w-4 h-4 text-emerald-600" /> Dati caricati:
+        {/* Riepilogo Dati Caricati */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-slate-600">
+          <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+            <Check className="w-3.5 h-3.5 text-emerald-600" />
+            Dati attivi:
           </span>
-          <span className="inline-flex items-center gap-1 bg-emerald-100/80 text-emerald-900 font-bold px-2.5 py-1 rounded-lg">
-            <Users className="w-3.5 h-3.5 text-emerald-700" />
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 tabular-nums">
+            <Users className="w-3.5 h-3.5 text-slate-400" />
             {data.partecipanti.length} {data.partecipanti.length === 1 ? 'Allievo' : 'Allievi'}
           </span>
-          <span className="inline-flex items-center gap-1 bg-blue-100/80 text-blue-900 font-bold px-2.5 py-1 rounded-lg">
-            <Calendar className="w-3.5 h-3.5 text-blue-700" />
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 tabular-nums">
+            <Calendar className="w-3.5 h-3.5 text-slate-400" />
             {data.sessioni.length} Sessioni ({data.oreTotali} ore)
           </span>
-          <span className="inline-flex items-center gap-1 bg-slate-100 text-slate-800 font-semibold px-2.5 py-1 rounded-lg">
-            <Building2 className="w-3.5 h-3.5 text-slate-600" />
-            {data.aziendaNome || 'Azienda non impostata'}
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+            <Building2 className="w-3.5 h-3.5 text-slate-400" />
+            {data.aziendaNome || 'Azienda non impostata'} ({data.codicePianoFormativo || '-'})
           </span>
           {data.indirizzoSede && (
-            <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-900 border border-amber-200 font-medium px-2 py-0.5 rounded-lg text-[11px]">
-              📍 Sede: {data.indirizzoSede}
-            </span>
+            <>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <span className="text-slate-600 truncate max-w-md">
+                Sede: <strong className="text-slate-800 font-medium">{data.indirizzoSede}</strong>
+              </span>
+            </>
           )}
         </div>
       </section>
 
-      {/* ========================================================================= */}
-      {/* PASSO 3: SCARICA IL REGISTRO WORD (ZERO CONFUSIONE)                       */}
-      {/* ========================================================================= */}
-      <section className="bg-white border-2 border-blue-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+      {/* PASSO 3: SCARICA IL REGISTRO WORD */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2.5">
             <span className="w-7 h-7 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-xs">

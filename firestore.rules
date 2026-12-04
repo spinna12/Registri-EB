@@ -1,0 +1,256 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable hardened helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidSection(sec) {
+      return sec in ['interaziendale', 'registro', 'individuale', 'fad'];
+    }
+
+    function isValidSharedEmails(emails) {
+      return emails is list &&
+        emails.size() <= 10 &&
+        (emails.size() == 0 || (emails[0] is string && emails[0].size() >= 3 && emails[0].size() <= 200));
+    }
+
+    function isDocMember(data) {
+      return isSignedIn() && (
+        data.ownerUid == request.auth.uid ||
+        (data.sharedEmails is list &&
+          data.sharedEmails.size() <= 10 &&
+          request.auth.token.email in data.sharedEmails)
+      );
+    }
+
+    function isParentWorkspaceMember(workspaceId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        isDocMember(get(/databases/$(database)/documents/workspaces/$(workspaceId)).data);
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerUid', 'ownerEmail', 'sharedEmails', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'ownerEmail', 'sharedEmails', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200 &&
+        isValidSharedEmails(data.sharedEmails) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOperator(data, operatorId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'sharedEmails', 'name', 'colorIndex', 'activeSection', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'sharedEmails', 'name', 'colorIndex', 'activeSection', 'createdAt', 'updatedAt']) &&
+        data.id == operatorId &&
+        isValidId(data.id) &&
+        data.id.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        isValidSharedEmails(data.sharedEmails) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+        data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 10 &&
+        isValidSection(data.activeSection) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOperatorDraft(data) {
+      return data.keys().hasAll(['ownerUid', 'sharedEmails', 'operatorId', 'section', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'sharedEmails', 'operatorId', 'section', 'courseData', 'platformConfig', 'interaziendaleConfig', 'fadParticipants', 'fadTemplateConfig', 'updatedAt']) &&
+        isValidId(data.ownerUid) &&
+        isValidSharedEmails(data.sharedEmails) &&
+        isValidId(data.operatorId) &&
+        data.operatorId.size() <= 64 &&
+        isValidSection(data.section) &&
+        (!('courseData' in data) || data.courseData is map) &&
+        (!('platformConfig' in data) || data.platformConfig is map) &&
+        (!('interaziendaleConfig' in data) || data.interaziendaleConfig is map) &&
+        (!('fadParticipants' in data) || (data.fadParticipants is list && data.fadParticipants.size() <= 500 && (data.fadParticipants.size() == 0 || data.fadParticipants[0] is map))) &&
+        (!('fadTemplateConfig' in data) || data.fadTemplateConfig is map) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRecentRegister(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'sharedEmails', 'operatorId', 'operatorName', 'section',
+          'title', 'courseCode', 'companyName', 'periodo',
+          'participantsCount', 'sessionsCount', 'actionType',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'sharedEmails', 'operatorId', 'operatorName', 'section',
+          'title', 'courseCode', 'companyName', 'periodo',
+          'participantsCount', 'sessionsCount', 'actionType',
+          'courseData', 'platformConfig', 'interaziendaleConfig', 'fadParticipants', 'fadTemplateConfig',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == recordId &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        isValidSharedEmails(data.sharedEmails) &&
+        isValidId(data.operatorId) &&
+        data.operatorId.size() <= 64 &&
+        data.operatorName is string && data.operatorName.size() >= 1 && data.operatorName.size() <= 50 &&
+        isValidSection(data.section) &&
+        data.title is string && data.title.size() <= 300 &&
+        data.courseCode is string && data.courseCode.size() <= 64 &&
+        data.companyName is string && data.companyName.size() <= 200 &&
+        data.periodo is string && data.periodo.size() <= 120 &&
+        data.participantsCount is int && data.participantsCount >= 0 && data.participantsCount <= 1000 &&
+        data.sessionsCount is int && data.sessionsCount >= 0 && data.sessionsCount <= 200 &&
+        data.actionType in ['import', 'download', 'manual'] &&
+        (!('courseData' in data) || data.courseData is map) &&
+        (!('platformConfig' in data) || data.platformConfig is map) &&
+        (!('interaziendaleConfig' in data) || data.interaziendaleConfig is map) &&
+        (!('fadParticipants' in data) || (data.fadParticipants is list && data.fadParticipants.size() <= 500 && (data.fadParticipants.size() == 0 || data.fadParticipants[0] is map))) &&
+        (!('fadTemplateConfig' in data) || data.fadTemplateConfig is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isDocMember(existing());
+      allow list: if isDocMember(resource.data);
+      allow create: if isSignedIn() &&
+        isValidId(workspaceId) &&
+        workspaceId == request.auth.uid &&
+        isValidWorkspace(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().ownerEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(workspaceId) &&
+        isValidWorkspace(incoming()) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['sharedEmails', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(workspaceId) && existing().ownerUid == request.auth.uid;
+
+      match /operators/{operatorId} {
+        allow get: if isValidId(workspaceId) && isValidId(operatorId) && isParentWorkspaceMember(workspaceId);
+        // Zero get()/exists() inside allow list (Pillar 8)
+        allow list: if isDocMember(resource.data);
+        allow create: if isValidId(workspaceId) &&
+          isValidId(operatorId) &&
+          isParentWorkspaceMember(workspaceId) &&
+          isValidOperator(incoming(), operatorId) &&
+          incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+          incoming().sharedEmails == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.sharedEmails &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) &&
+          isValidId(operatorId) &&
+          isParentWorkspaceMember(workspaceId) &&
+          isValidOperator(incoming(), operatorId) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Action 1: Edit profile/section
+            (incoming().sharedEmails == existing().sharedEmails &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'colorIndex', 'activeSection', 'updatedAt'])) ||
+            // Action 2: Workspace owner syncs sharedEmails atomically
+            (existing().ownerUid == request.auth.uid &&
+              incoming().sharedEmails == getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.sharedEmails &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['sharedEmails', 'updatedAt']))
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(operatorId) && isParentWorkspaceMember(workspaceId);
+      }
+
+      match /operatorDrafts/{draftId} {
+        allow get: if isValidId(workspaceId) && isValidId(draftId) && isParentWorkspaceMember(workspaceId);
+        allow list: if isDocMember(resource.data);
+        allow create: if isValidId(workspaceId) &&
+          isValidId(draftId) &&
+          isParentWorkspaceMember(workspaceId) &&
+          isValidOperatorDraft(incoming()) &&
+          incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+          incoming().sharedEmails == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.sharedEmails &&
+          draftId == (incoming().operatorId + '__' + incoming().section) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/operators/$(incoming().operatorId)) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) &&
+          isValidId(draftId) &&
+          isParentWorkspaceMember(workspaceId) &&
+          isValidOperatorDraft(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().operatorId == existing().operatorId &&
+          incoming().section == existing().section &&
+          incoming().updatedAt == request.time && (
+            // Action 1: Save draft contents
+            (incoming().sharedEmails == existing().sharedEmails &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'courseData', 'platformConfig', 'interaziendaleConfig',
+                'fadParticipants', 'fadTemplateConfig', 'updatedAt'
+              ])) ||
+            // Action 2: Workspace owner syncs sharedEmails atomically
+            (existing().ownerUid == request.auth.uid &&
+              incoming().sharedEmails == getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.sharedEmails &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['sharedEmails', 'updatedAt']))
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(draftId) && isParentWorkspaceMember(workspaceId);
+      }
+
+      match /recentRegisters/{recordId} {
+        allow get: if isValidId(workspaceId) && isValidId(recordId) && isParentWorkspaceMember(workspaceId);
+        allow list: if isDocMember(resource.data);
+        allow create: if isValidId(workspaceId) &&
+          isValidId(recordId) &&
+          isParentWorkspaceMember(workspaceId) &&
+          isValidRecentRegister(incoming(), recordId) &&
+          incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+          incoming().sharedEmails == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.sharedEmails &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/operators/$(incoming().operatorId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) &&
+          isValidId(recordId) &&
+          isParentWorkspaceMember(workspaceId) &&
+          isValidRecentRegister(incoming(), recordId) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().operatorId == existing().operatorId &&
+          incoming().section == existing().section &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Action 1: Update recent register snapshot
+            (incoming().sharedEmails == existing().sharedEmails &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'operatorName', 'title', 'courseCode', 'companyName', 'periodo',
+                'participantsCount', 'sessionsCount', 'actionType',
+                'courseData', 'platformConfig', 'interaziendaleConfig',
+                'fadParticipants', 'fadTemplateConfig', 'updatedAt'
+              ])) ||
+            // Action 2: Workspace owner syncs sharedEmails atomically
+            (existing().ownerUid == request.auth.uid &&
+              incoming().sharedEmails == getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.sharedEmails &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['sharedEmails', 'updatedAt']))
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(recordId) && isParentWorkspaceMember(workspaceId);
+      }
+    }
+  }
+}

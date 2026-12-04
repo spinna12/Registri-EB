@@ -1,4 +1,9 @@
-import React, { useState, useEffect } from 'react';
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useCallback } from 'react';
 import {
   FileText,
   BookOpen,
@@ -11,208 +16,185 @@ import { FadDeclarationsView } from './components/FadDeclarationsView';
 import { RegisterCourseView } from './components/RegisterCourseView';
 import { IndividualRegisterView } from './components/IndividualRegisterView';
 import { InteraziendaleRegisterView } from './components/InteraziendaleRegisterView';
-import { UserSwitcher } from './components/UserSwitcher';
+import { CompanySelector } from './components/CompanySelector';
 import {
-  UserProfile,
-  MAX_USERS,
-  getStoredUsers,
-  saveStoredUsers,
-  getCurrentUserId,
-  setCurrentUserId,
-  getUserStorageItem,
-  setUserStorageItem,
-  clearUserData,
-} from './utils/userProfiles';
+  CompanyOption,
+  DEFAULT_COMPANY,
+  getCompanyById,
+  getStoredItem,
+  setStoredItem,
+} from './utils/companies';
 
-type SectionType = 'interaziendale' | 'registro' | 'individuale' | 'fad';
+export type SectionType = 'interaziendale' | 'registro' | 'individuale' | 'fad';
 
 interface DocumentOption {
   id: SectionType;
+  navLabel: string;
   title: string;
-  badge: string;
-  badgeColor: string;
+  kicker: string;
   description: string;
-  features: string[];
   icon: React.ComponentType<{ className?: string }>;
 }
 
 const DOCUMENT_OPTIONS: DocumentOption[] = [
   {
     id: 'interaziendale',
+    navLabel: 'Interaziendale',
     title: 'Registro Individuale Interaziendale',
-    badge: 'Consigliato • 2 Pagine',
-    badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-    description: 'Foglio firma (Pag. 1) + Dichiarazione sostitutiva compilata da Codice Fiscale (Pag. 2).',
-    features: ['Scarica file singolo o archivio ZIP con 1 file per ogni allievo', 'Decodifica automatica CF per data e luogo nascita'],
+    kicker: '2 Pagine · Foglio Firma + CF',
+    description: 'Foglio firma (Pag. 1) e dichiarazione sostitutiva compilata da Codice Fiscale (Pag. 2).',
     icon: FileCheck2,
   },
   {
     id: 'registro',
-    title: 'Registro Presenze Corso d\'Aula',
-    badge: 'Collettivo • Aula',
-    badgeColor: 'bg-blue-100 text-blue-800 border-blue-300',
-    description: 'Registro presenze d\'aula collettivo con fogli firma giornalieri, orari, materie e docenti.',
-    features: ['Fogli firma giornalieri mattina/pomeriggio', 'Elenco numerato e procedura compilazione'],
+    navLabel: "Corso d'Aula",
+    title: "Registro Presenze Corso d'Aula",
+    kicker: 'Collettivo · Aula',
+    description: "Registro presenze d'aula collettivo con fogli firma giornalieri, orari, materie e docenti.",
     icon: BookOpen,
   },
   {
     id: 'individuale',
+    navLabel: 'Individuale',
     title: 'Registro Foglio Firma Individuale',
-    badge: '1 Pagina • Telepresenza / Aula',
-    badgeColor: 'bg-purple-100 text-purple-800 border-purple-300',
+    kicker: '1 Pagina · Telepresenza / Aula',
     description: 'Foglio firma individuale singolo per ciascun allievo con timbro e firma laterale.',
-    features: ['Tabella orari e presenze individuali', 'Compatibile telepresenza o presenza'],
     icon: Layers,
   },
   {
     id: 'fad',
+    navLabel: 'Dichiarazioni FAD',
     title: 'Dichiarazioni FAD Autoapprendimento',
-    badge: 'FAD Asincrono',
-    badgeColor: 'bg-amber-100 text-amber-800 border-amber-300',
+    kicker: 'FAD Asincrono · CF',
     description: 'Attestazione singola per corsi in autoapprendimento con decodifica Codice Fiscale.',
-    features: ['Calcolo automatico anagrafica da CF', 'Generazione certificazione individuale'],
     icon: FileText,
   },
 ];
 
 export default function App() {
-  const [users, setUsers] = useState<UserProfile[]>(getStoredUsers);
-  const [currentUserId, setCurrentUserIdState] = useState<string>(() => {
-    const saved = getCurrentUserId();
-    const stored = getStoredUsers();
-    return stored.some(u => u.id === saved) ? saved : (stored[0]?.id || 'user_1');
-  });
+  const [activeSection, setActiveSection] = useState<SectionType>(() =>
+    getStoredItem<SectionType>('active_section', 'interaziendale')
+  );
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>(() =>
+    getStoredItem<string>('selected_company_id', DEFAULT_COMPANY.id)
+  );
+  const [companyApplyVersion, setCompanyApplyVersion] = useState<number>(0);
+  const [notification, setNotification] = useState<string | null>(null);
 
-  const currentUser = users.find(u => u.id === currentUserId) || users[0] || {
-    id: 'user_1',
-    name: 'Operatore 1',
-    createdAt: Date.now(),
-    colorIndex: 0,
-  };
+  const selectedCompany = getCompanyById(selectedCompanyId);
 
-  const [activeSection, setActiveSection] = useState<SectionType>(() => {
-    return getUserStorageItem<SectionType>(currentUserId, 'active_section', 'interaziendale');
-  });
+  const showNotice = useCallback((text: string) => {
+    setNotification(text);
+    setTimeout(() => setNotification(null), 3500);
+  }, []);
 
-  // Notifica cambio utente
-  const [userNotification, setUserNotification] = useState<string | null>(null);
-
-  const showUserNotice = (text: string) => {
-    setUserNotification(text);
-    setTimeout(() => setUserNotification(null), 3000);
-  };
-
-  // Cambio utente attivo
-  const handleSelectUser = (user: UserProfile) => {
-    setCurrentUserIdState(user.id);
-    setCurrentUserId(user.id);
-    const section = getUserStorageItem<SectionType>(user.id, 'active_section', 'interaziendale');
-    setActiveSection(section);
-    showUserNotice(`Accesso effettuato: stai lavorando come "${user.name}". Dati salvati caricati!`);
-  };
-
-  // Cambio tipologia documento
   const handleChangeSection = (section: SectionType) => {
     setActiveSection(section);
-    setUserStorageItem(currentUserId, 'active_section', section);
+    setStoredItem('active_section', section);
   };
 
-  // Aggiungi nuovo utente (fino a 5)
-  const handleAddUser = (name: string) => {
-    if (users.length >= MAX_USERS) return;
-    const newId = `user_${Date.now()}`;
-    const newProfile: UserProfile = {
-      id: newId,
-      name: name.trim(),
-      createdAt: Date.now(),
-      colorIndex: users.length % 5,
-    };
-    const updated = [...users, newProfile];
-    setUsers(updated);
-    saveStoredUsers(updated);
-    handleSelectUser(newProfile);
-  };
+  const handleSelectCompany = useCallback(
+    (company: CompanyOption) => {
+      setSelectedCompanyId(company.id);
+      setStoredItem('selected_company_id', company.id);
+      setCompanyApplyVersion((v) => v + 1);
+      showNotice(`Azienda selezionata: ${company.name} (ID ${company.planCode})`);
+    },
+    [showNotice]
+  );
 
-  // Rinomina utente
-  const handleRenameUser = (userId: string, newName: string) => {
-    const updated = users.map(u => u.id === userId ? { ...u, name: newName.trim() } : u);
-    setUsers(updated);
-    saveStoredUsers(updated);
-    showUserNotice(`Profilo rinominato in "${newName.trim()}".`);
-  };
-
-  // Elimina utente
-  const handleDeleteUser = (userId: string) => {
-    if (users.length <= 1) return;
-    const deletedName = users.find(u => u.id === userId)?.name || '';
-    const updated = users.filter(u => u.id !== userId);
-    setUsers(updated);
-    saveStoredUsers(updated);
-    clearUserData(userId);
-    showUserNotice(`Profilo "${deletedName}" eliminato.`);
-    if (currentUserId === userId) {
-      handleSelectUser(updated[0]);
-    }
-  };
+  const handleCompanyDetected = useCallback((company: CompanyOption) => {
+    setSelectedCompanyId(company.id);
+    setStoredItem('selected_company_id', company.id);
+  }, []);
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col text-slate-800 font-sans relative py-3 sm:py-5">
-      {/* Toast Notifica Cambio Utente */}
-      {userNotification && (
-        <div className="fixed top-3 right-4 z-50 flex items-center gap-2 bg-slate-900 text-emerald-300 px-4 py-2.5 rounded-xl shadow-2xl text-xs font-bold animate-in fade-in slide-in-from-top-2 duration-200 border border-slate-700">
+    <div className="min-h-screen bg-slate-100 flex flex-col text-slate-800 font-sans relative">
+      {/* Toast Notifica */}
+      {notification && (
+        <div className="fixed top-4 right-4 z-50 flex items-center gap-2 bg-slate-900 text-emerald-300 px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold border border-slate-700">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{userNotification}</span>
+          <span>{notification}</span>
         </div>
       )}
 
-      {/* Intestazione minimale con Selettore Operatore Segreteria */}
-      <div className="max-w-7xl mx-auto px-4 w-full flex items-center justify-between gap-3 mb-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-xs shadow-xs">
-            DF
-          </div>
-          <div>
-            <h1 className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight">
-              Piattaforma Segreteria
-            </h1>
-            <p className="text-[10px] sm:text-[11px] text-slate-500">
-              Registri Formativi Ebilog & Dichiarazioni
-            </p>
+      {/* Barra Superiore Pulita (3 Zone) */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="text-sm sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 flex items-center gap-2.5"
+          >
+            <span className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-extrabold text-xs">
+              DF
+            </span>
+            <span>Piattaforma Segreteria</span>
+          </a>
+
+          <nav aria-label="Tipologie documento" className="hidden md:flex items-center gap-6">
+            {DOCUMENT_OPTIONS.map((doc) => {
+              const isActive = doc.id === activeSection;
+              return (
+                <button
+                  key={doc.id}
+                  type="button"
+                  onClick={() => handleChangeSection(doc.id)}
+                  className={`py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                    isActive
+                      ? 'text-blue-700 border-blue-600'
+                      : 'text-slate-600 border-transparent hover:text-slate-900'
+                  }`}
+                >
+                  {doc.navLabel}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="text-xs font-mono tabular-nums text-slate-600 whitespace-nowrap shrink-0">
+            Piano <span className="font-bold text-slate-900">{selectedCompany.planCode}</span>
           </div>
         </div>
-
-        <UserSwitcher
-          currentUser={currentUser}
-          users={users}
-          onSelectUser={handleSelectUser}
-          onAddUser={handleAddUser}
-          onRenameUser={handleRenameUser}
-          onDeleteUser={handleDeleteUser}
-        />
-      </div>
+      </header>
 
       {/* Area Principale */}
-      <main className="max-w-7xl mx-auto px-4 w-full flex-1 space-y-4">
-        
-        {/* ========================================================================= */}
-        {/* PASSO 1: SCELTA DEL TIPO DI DOCUMENTO (IN PRIMO PIANO ASSOLUTO)           */}
-        {/* ========================================================================= */}
-        <section className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-3.5">
-          <div className="flex items-center gap-2.5">
-            <span className="w-7 h-7 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-xs">
-              1
-            </span>
-            <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
-                Passo 1: Scegli che tipo di documento devi preparare
-              </h2>
-              <p className="text-xs text-slate-500">
-                Clicca sul riquadro corrispondente al tipo di registro o attestazione di cui hai bisogno
-              </p>
+      <main id="top" className="max-w-7xl mx-auto px-4 sm:px-6 w-full flex-1 py-5 space-y-5">
+        {/* SELEZIONATORE AZIENDA VISIBILE IN PRIMO PIANO */}
+        <CompanySelector
+          selectedCompany={selectedCompany}
+          onSelectCompany={handleSelectCompany}
+        />
+
+        {/* PASSO 1: SCELTA DEL TIPO DI DOCUMENTO */}
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className="w-7 h-7 rounded-full bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                1
+              </span>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
+                  Passo 1: Scegli il tipo di documento
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Seleziona il modello da compilare per {selectedCompany.name}
+                </p>
+              </div>
+            </div>
+
+            <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500">
+              <span className="font-semibold text-slate-800">1. Azienda e documento</span>
+              <span aria-hidden="true">/</span>
+              <span>2. Incolla da Excel (Ctrl+V)</span>
+              <span aria-hidden="true">/</span>
+              <span>3. Scarica Word (.docx)</span>
             </div>
           </div>
 
-          {/* Griglia a 4 Grandi Schede Visuali */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {DOCUMENT_OPTIONS.map((doc) => {
               const Icon = doc.icon;
@@ -223,54 +205,53 @@ export default function App() {
                   key={doc.id}
                   type="button"
                   onClick={() => handleChangeSection(doc.id)}
-                  className={`text-left p-3.5 rounded-xl border-2 transition-all cursor-pointer relative flex flex-col justify-between gap-3 ${
+                  className={`text-left p-4 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
                     isSelected
-                      ? 'border-blue-600 bg-blue-50/60 shadow-xs ring-2 ring-blue-500/20'
-                      : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                      ? 'border-blue-600 bg-blue-50/50 ring-2 ring-blue-500/20'
+                      : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60'
                   }`}
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div
                         className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
                           isSelected
                             ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
                         }`}
                       >
                         <Icon className="w-4 h-4" />
                       </div>
-
                       <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                          isSelected ? 'bg-blue-600 text-white border-blue-600' : doc.badgeColor
+                        className={`text-[11px] font-medium truncate ${
+                          isSelected ? 'text-blue-700 font-semibold' : 'text-slate-500'
                         }`}
                       >
-                        {isSelected ? '✓ Selezionato' : doc.badge}
+                        {doc.kicker}
                       </span>
                     </div>
 
                     <div>
                       <h3
-                        className={`text-xs font-bold leading-snug ${
-                          isSelected ? 'text-blue-900' : 'text-slate-900'
+                        className={`text-[13px] font-bold leading-snug ${
+                          isSelected ? 'text-blue-950' : 'text-slate-900'
                         }`}
                       >
                         {doc.title}
                       </h3>
-                      <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-relaxed">
+                      <p className="text-xs text-slate-500 mt-1 line-clamp-2 leading-relaxed">
                         {doc.description}
                       </p>
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between text-[11px]">
-                    <span className={isSelected ? 'font-bold text-blue-700' : 'text-slate-400'}>
-                      {isSelected ? 'Pronto per compilazione' : 'Clicca per scegliere'}
+                  <div className="pt-2.5 border-t border-slate-200/70 flex items-center justify-between text-xs">
+                    <span className={isSelected ? 'font-semibold text-blue-700' : 'text-slate-500'}>
+                      {isSelected ? 'Selezionato' : 'Apri modello'}
                     </span>
                     <ArrowRight
-                      className={`w-3.5 h-3.5 ${
-                        isSelected ? 'text-blue-700 transform translate-x-0.5' : 'text-slate-300'
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        isSelected ? 'text-blue-700 translate-x-0.5' : 'text-slate-300'
                       }`}
                     />
                   </div>
@@ -278,37 +259,33 @@ export default function App() {
               );
             })}
           </div>
-
-          {/* Stepper Progression Bar Rassicurante */}
-          <div className="pt-2 flex items-center gap-2 flex-wrap text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-            <span className="font-bold text-slate-700">Guida rapida:</span>
-            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-              <CheckCircle2 className="w-3.5 h-3.5" /> 1. Documento scelto
-            </span>
-            <span className="text-slate-300">➔</span>
-            <span className="inline-flex items-center gap-1 font-bold text-blue-700 bg-blue-100/70 px-2 py-0.5 rounded-md">
-              2. Incolla dati da Excel
-            </span>
-            <span className="text-slate-300">➔</span>
-            <span className="inline-flex items-center gap-1 text-slate-500">
-              3. Scarica i file Word (.docx)
-            </span>
-          </div>
         </section>
 
-        {/* ========================================================================= */}
-        {/* CONTENUTO DEL MODULO SELEZIONATO                                          */}
-        {/* ========================================================================= */}
+        {/* CONTENUTO DEL MODULO SELEZIONATO */}
         {activeSection === 'interaziendale' ? (
-          <InteraziendaleRegisterView userId={currentUserId} />
+          <InteraziendaleRegisterView
+            selectedCompany={selectedCompany}
+            companyApplyVersion={companyApplyVersion}
+            onCompanyDetected={handleCompanyDetected}
+          />
         ) : activeSection === 'registro' ? (
-          <RegisterCourseView userId={currentUserId} />
+          <RegisterCourseView
+            selectedCompany={selectedCompany}
+            companyApplyVersion={companyApplyVersion}
+            onCompanyDetected={handleCompanyDetected}
+          />
         ) : activeSection === 'individuale' ? (
-          <IndividualRegisterView userId={currentUserId} />
+          <IndividualRegisterView
+            selectedCompany={selectedCompany}
+            companyApplyVersion={companyApplyVersion}
+            onCompanyDetected={handleCompanyDetected}
+          />
         ) : (
-          <FadDeclarationsView userId={currentUserId} />
+          <FadDeclarationsView
+            selectedCompany={selectedCompany}
+            companyApplyVersion={companyApplyVersion}
+          />
         )}
-
       </main>
     </div>
   );

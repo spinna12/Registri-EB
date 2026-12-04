@@ -1,0 +1,278 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Segreteria workspace storing shared access emails and ownership metadata.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase UID of the workspace owner."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Verified Google email of the workspace owner."
+        },
+        "sharedEmails": {
+          "type": "array",
+          "description": "Bounded list (max 10) of verified colleague emails authorized to access this workspace."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerUid", "ownerEmail", "sharedEmails", "createdAt", "updatedAt"]
+    },
+    "Operator": {
+      "title": "Operator",
+      "description": "Segreteria operator profile (up to 5 per workspace).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique operator identifier."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace owner UID."
+        },
+        "sharedEmails": {
+          "type": "array",
+          "description": "Mirrored workspace sharedEmails (max 10) for rule-enforced queries."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Operator display name."
+        },
+        "colorIndex": {
+          "type": "integer",
+          "description": "Palette color index (0..4)."
+        },
+        "activeSection": {
+          "type": "string",
+          "enum": ["interaziendale", "registro", "individuale", "fad"],
+          "description": "Last selected document type for this operator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["id", "ownerUid", "sharedEmails", "name", "colorIndex", "activeSection", "createdAt", "updatedAt"]
+    },
+    "OperatorDraft": {
+      "title": "OperatorDraft",
+      "description": "Current active register draft per operator and document section.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace owner UID."
+        },
+        "sharedEmails": {
+          "type": "array",
+          "description": "Mirrored workspace sharedEmails (max 10)."
+        },
+        "operatorId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Associated operator ID."
+        },
+        "section": {
+          "type": "string",
+          "enum": ["interaziendale", "registro", "individuale", "fad"],
+          "description": "Document section identifier."
+        },
+        "courseData": {
+          "type": "object",
+          "description": "Active register course data map."
+        },
+        "platformConfig": {
+          "type": "object",
+          "description": "Platform credentials and URL configuration."
+        },
+        "interaziendaleConfig": {
+          "type": "object",
+          "description": "Interaziendale declaration configuration."
+        },
+        "fadParticipants": {
+          "type": "array",
+          "description": "List of FAD participants."
+        },
+        "fadTemplateConfig": {
+          "type": "object",
+          "description": "FAD template configuration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerUid", "sharedEmails", "operatorId", "section", "updatedAt"]
+    },
+    "RecentRegister": {
+      "title": "RecentRegister",
+      "description": "Snapshot of a recently created or exported register associated with a specific operator.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique history record identifier."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace owner UID."
+        },
+        "sharedEmails": {
+          "type": "array",
+          "description": "Mirrored workspace sharedEmails (max 10)."
+        },
+        "operatorId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Operator ID who created or modified this register."
+        },
+        "operatorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Operator name snapshot."
+        },
+        "section": {
+          "type": "string",
+          "enum": ["interaziendale", "registro", "individuale", "fad"],
+          "description": "Document section identifier."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Course or register title."
+        },
+        "courseCode": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Course code (e.g. EBL1321030)."
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Company name."
+        },
+        "periodo": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Course date period."
+        },
+        "participantsCount": {
+          "type": "integer",
+          "description": "Number of participants."
+        },
+        "sessionsCount": {
+          "type": "integer",
+          "description": "Number of sessions."
+        },
+        "actionType": {
+          "type": "string",
+          "enum": ["import", "download", "manual"],
+          "description": "How this snapshot was recorded."
+        },
+        "courseData": {
+          "type": "object",
+          "description": "Register course data snapshot."
+        },
+        "platformConfig": {
+          "type": "object",
+          "description": "Platform config snapshot."
+        },
+        "interaziendaleConfig": {
+          "type": "object",
+          "description": "Interaziendale config snapshot."
+        },
+        "fadParticipants": {
+          "type": "array",
+          "description": "FAD participants snapshot."
+        },
+        "fadTemplateConfig": {
+          "type": "object",
+          "description": "FAD template config snapshot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "sharedEmails",
+        "operatorId",
+        "operatorName",
+        "section",
+        "title",
+        "courseCode",
+        "companyName",
+        "periodo",
+        "participantsCount",
+        "sessionsCount",
+        "actionType",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace root document controlling ownership and shared segreteria emails."
+    },
+    "/workspaces/{workspaceId}/operators/{operatorId}": {
+      "schema": { "$ref": "#/entities/Operator" },
+      "description": "Operators (max 5) belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/operatorDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/OperatorDraft" },
+      "description": "Active register draft per operator and document type."
+    },
+    "/workspaces/{workspaceId}/recentRegisters/{recordId}": {
+      "schema": { "$ref": "#/entities/RecentRegister" },
+      "description": "History of the last created registers per operator."
+    }
+  }
+}
