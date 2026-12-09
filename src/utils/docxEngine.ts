@@ -7,6 +7,7 @@ export interface CompilationData {
   codiceFiscale: string;
   dataFineCorso: string; // formato GG/MM/AAAA (es. 17/08/2026)
   luogoCorso: string; // es. "Peschiera Borromeo"
+  includeLuogo?: boolean; // se false, mostra solo la data senza luogo
   luogoNascita: string; // es. "Avezzano (AQ)"
   decodedCF: DecodedCF;
 }
@@ -22,6 +23,7 @@ export interface FadTemplateConfig {
   pianoAziendale: string; // es. "DHL EXPRESS (Italy) Srl – ID 1.072"
   bandoAnno: string; // es. "Bando per la formazione dei lavoratori delle aziende aderenti 2026"
   luogoCorso: string; // es. "Peschiera Borromeo"
+  includeLuogo?: boolean; // se true (default), antepone il luogo alla data
   testoAttivita: string; // es. "di aver svolto e completato, nell’ambito del corso sopra indicato, l’attività di formazione in autoapprendimento, con fruizione individuale del pacchetto didattico."
   notaAllegato: string; // es. "Allegato: copia documento identità"
 }
@@ -37,6 +39,7 @@ export const DEFAULT_FAD_CONFIG: FadTemplateConfig = {
   pianoAziendale: 'DHL EXPRESS (Italy) Srl – ID 1.072',
   bandoAnno: 'Bando per la formazione dei lavoratori delle aziende aderenti 2026',
   luogoCorso: 'Peschiera Borromeo',
+  includeLuogo: true,
   testoAttivita: "di aver svolto e completato, nell'ambito del corso sopra indicato, l'attività di formazione in autoapprendimento, con fruizione individuale del pacchetto didattico.",
   notaAllegato: 'Allegato: copia documento identità',
 };
@@ -131,7 +134,11 @@ export async function generateDocxFromConfig(
   const formulaNato = (data.decodedCF.formulaNato || '').replace(/\s+a$/i, '').trim() || (data.decodedCF.sesso === 'M' ? 'nato' : 'nata');
   const formulaNatoConA = `${formulaNato} a`;
   const dataFineCorso = data.dataFineCorso.trim() || '17/08/2026';
-  const luogoCorso = data.luogoCorso.trim() || config.luogoCorso || 'Peschiera Borromeo';
+  const includeLuogo = data.includeLuogo ?? (config.includeLuogo !== false);
+  const luogoCorso = includeLuogo
+    ? data.luogoCorso.trim() || config.luogoCorso.trim() || 'Peschiera Borromeo'
+    : '';
+  const dataLuogoText = luogoCorso ? `${luogoCorso}, ${dataFineCorso}` : dataFineCorso;
 
   // word/document.xml generato IDENTICO allo screenshot dell'utente
   const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -286,7 +293,7 @@ export async function generateDocxFromConfig(
         <w:spacing w:before="360" w:after="240"/>
       </w:pPr>
       <w:r>
-        <w:t xml:space="preserve">${escapeXml(luogoCorso)}, ${escapeXml(dataFineCorso)}</w:t>
+        <w:t xml:space="preserve">${escapeXml(dataLuogoText)}</w:t>
       </w:r>
     </w:p>
     
@@ -392,7 +399,11 @@ export function generatePreviewFromConfig(
   const formulaNato = (data.decodedCF.formulaNato || '').replace(/\s+a$/i, '').trim() || (data.decodedCF.sesso === 'M' ? 'nato' : 'nata');
   const formulaNatoConA = `${formulaNato} a`;
   const dataFineCorso = data.dataFineCorso.trim() || '17/08/2026';
-  const luogoCorso = data.luogoCorso.trim() || config.luogoCorso || 'Peschiera Borromeo';
+  const includeLuogo = data.includeLuogo ?? (config.includeLuogo !== false);
+  const luogoCorso = includeLuogo
+    ? data.luogoCorso.trim() || config.luogoCorso.trim() || 'Peschiera Borromeo'
+    : '';
+  const dataLuogoText = luogoCorso ? `${luogoCorso}, ${dataFineCorso}` : dataFineCorso;
 
   return [
     {
@@ -438,7 +449,7 @@ export function generatePreviewFromConfig(
     },
     {
       align: 'left',
-      runs: [{ text: `${luogoCorso}, ${dataFineCorso}`, isBold: false }],
+      runs: [{ text: dataLuogoText, isBold: false }],
     },
     {
       align: 'right',
