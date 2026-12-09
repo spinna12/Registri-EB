@@ -29,7 +29,6 @@ import {
   RegisterSession,
   parseRegisterExcelClipboard,
   calculatePeriodo,
-  isPlatformUrl,
   enrichClipboardTextWithHtmlLinks,
   isCodiceFiscale,
 } from '../utils/registerExcelParser';
@@ -44,6 +43,8 @@ import {
   generateInteraziendaleZipArchive,
   extractOnlyCity,
   getLastSessionDate,
+  isRemoteTrainingMode,
+  resolveLuogoDataDichiarazione,
 } from '../utils/interaziendaleDocxEngine';
 import { decodeCodiceFiscale } from '../utils/codiceFiscale';
 import { downloadBlobAsFile } from '../utils/docxEngine';
@@ -63,7 +64,7 @@ const DEFAULT_INTERAZIENDALE_COURSE_DATA: RegisterCourseData = {
   codiceCorso: 'EBL1072034',
   periodo: '08/10/2026',
   modalitaFormativa: 'PRESENZA',
-  indirizzoSede: 'Dalmine (BG)',
+  indirizzoSede: '',
   aziendaNome: 'DHL EXPRESS (ITALY) S.R.L.',
   codicePianoFormativo: '1.072',
   bandoAnno: 'BANDO PER LA FORMAZIONE DEI LAVORATORI DELLE AZIENDE ADERENTI 2026',
@@ -116,8 +117,13 @@ export function InteraziendaleRegisterView({
 }: InteraziendaleRegisterViewProps) {
   const [data, setData] = useState<RegisterCourseData>(() => {
     const saved = getStoredItem<RegisterCourseData>('interaziendale_data', DEFAULT_INTERAZIENDALE_COURSE_DATA);
+    const cleanedSede =
+      saved.indirizzoSede === 'Dalmine (BG)' && (saved.codiceCorso === 'EBL1072034' || isRemoteTrainingMode(saved.modalitaFormativa))
+        ? ''
+        : saved.indirizzoSede;
     return {
       ...saved,
+      indirizzoSede: cleanedSede,
       aziendaNome: selectedCompany.name,
       codicePianoFormativo: selectedCompany.planCode,
     };
@@ -130,9 +136,16 @@ export function InteraziendaleRegisterView({
       passwordFormula: stripLegacyPlatformDefault(saved.passwordFormula),
     };
   });
-  const [interaziendaleConfig, setInteraziendaleConfig] = useState<InteraziendaleConfig>(() =>
-    getStoredItem<InteraziendaleConfig>('interaziendale_config', DEFAULT_INTERAZIENDALE_CONFIG)
-  );
+  const [interaziendaleConfig, setInteraziendaleConfig] = useState<InteraziendaleConfig>(() => {
+    const saved = getStoredItem<InteraziendaleConfig>('interaziendale_config', DEFAULT_INTERAZIENDALE_CONFIG);
+    const cleanedLuogoData = (saved.luogoDataDichiarazione || '')
+      .replace(/^dalmine(?:\s*\(bg\))?\s*,\s*/i, '')
+      .trim();
+    return {
+      ...saved,
+      luogoDataDichiarazione: cleanedLuogoData || DEFAULT_INTERAZIENDALE_CONFIG.luogoDataDichiarazione,
+    };
+  });
   const [currentParticipantIndex, setCurrentParticipantIndex] = useState<number>(0);
   const [previewPage, setPreviewPage] = useState<1 | 2>(1);
   const [pasteText, setPasteText] = useState<string>('');
@@ -213,13 +226,8 @@ export function InteraziendaleRegisterView({
     ? rawParticipantName.toLowerCase().split(' ').filter(Boolean).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
     : rawParticipantName;
 
-  // Estrazione di SOLO la città e data dell'ultimo giorno di corso (es. "Roma, 05/11/2026" o "Dalmine, 08/10/2026")
-  const onlyCity = extractOnlyCity(data.indirizzoSede || '');
-  const lastSessionDate = getLastSessionDate(data);
-  let luogoDataDisplay = interaziendaleConfig.luogoDataDichiarazione;
-  if (!luogoDataDisplay || luogoDataDisplay.includes('(') || luogoDataDisplay.includes('HSA') || luogoDataDisplay.includes('Via') || luogoDataDisplay.includes('http') || luogoDataDisplay.includes('www.')) {
-    luogoDataDisplay = `${onlyCity || 'Dalmine'}, ${lastSessionDate}`;
-  }
+  // Luogo e data della dichiarazione (per telepresenza/online mostra soltanto la data)
+  const luogoDataDisplay = resolveLuogoDataDichiarazione(data, interaziendaleConfig);
 
   // Elabora il testo incollato da Excel
   const handleProcessExcelPaste = (rawText: string, htmlText?: string) => {
@@ -281,22 +289,16 @@ export function InteraziendaleRegisterView({
         }));
       }
 
-      // Aggiorna automaticamente luogo e data per la dichiarazione (Pag. 2): SOLO la città e data ultimo giorno
-      const parsedCity = extractOnlyCity(parsedSede);
+      // Aggiorna automaticamente luogo e data per la dichiarazione (Pag. 2):
+      // per telepresenza/online mostra soltanto la data; in presenza la città estratta + data
+      const nextModalita = parsed.modalitaFormativa || data.modalitaFormativa;
+      const isRemoteCourse = isRemoteTrainingMode(nextModalita);
+      const parsedCity = isRemoteCourse ? '' : extractOnlyCity(parsedSede);
       const effectiveLastDate = lastSessionDate || (parsedSessions.length > 0 ? parsedSessions[parsedSessions.length - 1].data : '08/10/2026');
-      const existingCityRaw = interaziendaleConfig.luogoDataDichiarazione.split(',')[0]?.trim() || '';
-      const existingCityClean =
-        existingCityRaw &&
-        !existingCityRaw.includes('(') &&
-        !existingCityRaw.includes('HSA') &&
-        !existingCityRaw.includes('Via') &&
-        !isPlatformUrl(existingCityRaw)
-          ? existingCityRaw
-          : 'Dalmine';
-      const finalCity = parsedCity || existingCityClean;
+      const nextLuogoData = parsedCity ? `${parsedCity}, ${effectiveLastDate}` : effectiveLastDate;
       const nextInterConfig: InteraziendaleConfig = {
         ...interaziendaleConfig,
-        luogoDataDichiarazione: `${finalCity}, ${effectiveLastDate}`,
+        luogoDataDichiarazione: nextLuogoData,
       };
       setInteraziendaleConfig(nextInterConfig);
 
@@ -754,7 +756,16 @@ export function InteraziendaleRegisterView({
               <input
                 type="text"
                 value={data.modalitaFormativa}
-                onChange={(e) => setData({ ...data, modalitaFormativa: e.target.value.toUpperCase() })}
+                onChange={(e) => {
+                  const nextMod = e.target.value.toUpperCase();
+                  setData({ ...data, modalitaFormativa: nextMod });
+                  const lastD = getLastSessionDate(data);
+                  const cityOnly = isRemoteTrainingMode(nextMod) ? '' : extractOnlyCity(data.indirizzoSede || '');
+                  setInteraziendaleConfig((prev) => ({
+                    ...prev,
+                    luogoDataDichiarazione: cityOnly ? `${cityOnly}, ${lastD}` : lastD,
+                  }));
+                }}
                 placeholder="es. TELEPRESENZA o PRESENZA"
                 className="w-full px-3 py-1.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs font-sans shadow-2xs"
               />
@@ -778,18 +789,14 @@ export function InteraziendaleRegisterView({
                 onChange={(e) => {
                   const newSede = e.target.value;
                   setData({ ...data, indirizzoSede: newSede });
-                  if (newSede) {
-                    const lastD = getLastSessionDate(data);
-                    const cityOnly = extractOnlyCity(newSede);
-                    if (cityOnly) {
-                      setInteraziendaleConfig((prev) => ({
-                        ...prev,
-                        luogoDataDichiarazione: lastD ? `${cityOnly}, ${lastD}` : cityOnly,
-                      }));
-                    }
-                  }
+                  const lastD = getLastSessionDate(data);
+                  const cityOnly = isRemoteTrainingMode(data.modalitaFormativa) ? '' : extractOnlyCity(newSede);
+                  setInteraziendaleConfig((prev) => ({
+                    ...prev,
+                    luogoDataDichiarazione: cityOnly ? `${cityOnly}, ${lastD}` : lastD,
+                  }));
                 }}
-                placeholder="es. Dalmine (BG)"
+                placeholder="es. Sede / Indirizzo o link piattaforma"
                 className="w-full px-3 py-1.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs font-sans shadow-2xs font-semibold"
               />
             </div>
@@ -867,7 +874,7 @@ export function InteraziendaleRegisterView({
                   setPlatformConfig({ ...platformConfig, indirizzoUrl: nextVal });
                   setData((prev) => ({ ...prev, indirizzoSede: nextVal }));
                 }}
-                placeholder="es. Dalmine (BG) o Piattaforma"
+                placeholder="es. Piattaforma o Sede"
                 className="w-full px-3 py-1.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs font-sans shadow-2xs"
               />
             </div>
@@ -1277,7 +1284,7 @@ export function InteraziendaleRegisterView({
                         {currentParticipant.codiceFiscale}
                       </td>
                       <td className="px-3 py-1 text-center text-[11pt] leading-tight text-slate-800 align-middle break-words break-all">
-                        <div>{data.indirizzoSede || platformConfig.indirizzoUrl || 'Dalmine (BG)'}</div>
+                        <div>{(data.indirizzoSede || platformConfig.indirizzoUrl || '').trim()}</div>
                       </td>
                     </tr>
                   </tbody>

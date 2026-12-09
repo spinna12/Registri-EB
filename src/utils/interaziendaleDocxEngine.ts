@@ -4,19 +4,19 @@
  */
 
 import JSZip from 'jszip';
-import { RegisterCourseData, RegisterParticipant, RegisterSession, isPlatformUrl } from './registerExcelParser';
+import { RegisterCourseData, RegisterParticipant, RegisterSession, isPlatformUrl, isPlatformName } from './registerExcelParser';
 import { IndividualPlatformConfig, DEFAULT_PLATFORM_CONFIG } from './individualDocxEngine';
 import { decodeCodiceFiscale } from './codiceFiscale';
 import { ANITA_LOGO_BASE64, EBILOG_LOGO_BASE64 } from './registerLogos';
 
 export interface InteraziendaleConfig {
-  luogoDataDichiarazione: string; // es. "Dalmine (BG), 08/10/2026"
+  luogoDataDichiarazione: string; // es. "08/10/2026" oppure "Roma, 08/10/2026"
   testoDichiara: string; // es. "Che la formazione è stata realizzata in presenza e la veridicità delle informazioni riportate nel presente registro di presenza."
   codiceModelloFooter: string; // facoltativo
 }
 
 export const DEFAULT_INTERAZIENDALE_CONFIG: InteraziendaleConfig = {
-  luogoDataDichiarazione: 'Dalmine (BG), 08/10/2026',
+  luogoDataDichiarazione: '08/10/2026',
   testoDichiara:
     'Che la formazione è stata realizzata in presenza e la veridicità delle informazioni riportate nel presente registro di presenza.',
   codiceModelloFooter: '',
@@ -116,8 +116,8 @@ function buildPage1FoglioFirmaXml(
   const titoloCorso = courseData.titoloCorso || 'AGGIORNAMENTO PER PREPOSTI';
   const codiceAzione = courseData.codiceCorso || 'EBL1072041';
 
-  // Luogo inserito sotto la voce "Piattaforma"
-  const luogoPiattaforma = courseData.indirizzoSede || platformConfig.indirizzoUrl || 'Dalmine (BG)';
+  // Luogo inserito sotto la voce "Piattaforma/Sede"
+  const luogoPiattaforma = (courseData.indirizzoSede || platformConfig.indirizzoUrl || '').trim();
 
   const totalSessionRows = Math.max(10, sessions.length);
 
@@ -484,11 +484,17 @@ function toTitleCase(str: string): string {
     .join(' ');
 }
 
+export function isRemoteTrainingMode(modalita?: string): boolean {
+  return /\b(?:telepresenza|fad|videoconferenza|webinar|online|on[\s-]?line|e[\s-]?learning)\b/i.test(
+    modalita || ''
+  );
+}
+
 export function extractOnlyCity(rawLocation: string): string {
-  if (!rawLocation) return 'Dalmine';
+  if (!rawLocation) return '';
   const s = rawLocation.trim();
-  // Un URL di piattaforma (es. https://www.vegaformazione.it/...) non è una città
-  if (isPlatformUrl(s)) return '';
+  // Un URL o nome piattaforma (es. https://..., Teams, Zoom) non è una città fisica
+  if (isPlatformUrl(s) || isPlatformName(s)) return '';
 
   // 1. Cerca il CAP (5 cifre) seguito dal Comune: es. "00138 Roma (RM)" o "20121 Milano (MI)"
   const capMatch = s.match(/\b\d{5}\s+([A-Za-zÀ-ÿ\s'-]+?)(?:\s*\([A-Z]{2}\))?(?:,|$)/);
@@ -496,7 +502,7 @@ export function extractOnlyCity(rawLocation: string): string {
     return capMatch[1].trim();
   }
 
-  // 2. Cerca "Comune (PR)": es. "Dalmine (BG)" o "Roma (RM)"
+  // 2. Cerca "Comune (PR)": es. "Roma (RM)" o "Dalmine (BG)"
   const provMatch = s.match(/([A-Za-zÀ-ÿ\s'-]+?)\s*\([A-Z]{2}\)/);
   if (provMatch && provMatch[1]) {
     let part = provMatch[1].trim();
@@ -515,7 +521,7 @@ export function extractOnlyCity(rawLocation: string): string {
     if (lastPart) return lastPart;
   }
 
-  // 4. Rimuovi eventuale sigla provincia residua (es. "Dalmine (BG)" -> "Dalmine")
+  // 4. Rimuovi eventuale sigla provincia residua
   const cleaned = s.replace(/\s*\([A-Z]{2}\)/g, '').trim();
   return cleaned || s;
 }
@@ -532,10 +538,34 @@ export function getLastSessionDate(courseData: RegisterCourseData): string {
   return '08/10/2026';
 }
 
+export function resolveLuogoDataDichiarazione(
+  courseData: RegisterCourseData,
+  interaziendaleConfig: InteraziendaleConfig
+): string {
+  const lastSessionDate = getLastSessionDate(courseData);
+  const isRemote = isRemoteTrainingMode(courseData.modalitaFormativa);
+  const onlyCity = isRemote ? '' : extractOnlyCity(courseData.indirizzoSede || '');
+  const configured = (interaziendaleConfig.luogoDataDichiarazione || '').trim();
+  const isLegacyOrInvalid =
+    !configured ||
+    configured === DEFAULT_INTERAZIENDALE_CONFIG.luogoDataDichiarazione ||
+    /^dalmine(?:\s*\(bg\))?(?:\s*,|$)/i.test(configured) ||
+    configured.includes('(') ||
+    configured.includes('HSA') ||
+    configured.includes('Via') ||
+    configured.includes('http') ||
+    configured.includes('www.');
+
+  if (!isLegacyOrInvalid) {
+    return configured;
+  }
+  return onlyCity ? `${onlyCity}, ${lastSessionDate}` : lastSessionDate;
+}
+
 /**
  * Genera il blocco XML per la Pagina 2: Dichiarazione Sostitutiva di Certificazione (Landscape A4)
  * Fedele 1:1 alla richiesta dell'utente:
- * - Data dell'ultimo giorno di corso e SOLO la città (es. "Roma, 05/11/2026" o "Dalmine, 08/10/2026")
+ * - Data dell'ultimo giorno di corso e SOLO la città se in presenza (es. "Roma, 05/11/2026"), solo la data per telepresenza/online
  * - Un solo a capo tra "Luogo e data" e "Allegato: copia documento identità"
  * - NESSUN logo in testa (inizio pulito con titolo centrato)
  * - Testo dell'autocertificazione con grassetti mirati da Codice Fiscale
@@ -565,13 +595,7 @@ function buildPage2DichiarazioneXml(
   const rawPiano = courseData.codicePianoFormativo || '1.072';
   const cleanPiano = rawPiano.replace(/^(?:id:?\s*)/i, '').trim();
 
-  // Luogo e data dichiarazione: SOLO LA CITTÀ e DATA ULTIMO GIORNO (es. "Roma, 05/11/2026" o "Dalmine, 08/10/2026")
-  const onlyCity = extractOnlyCity(courseData.indirizzoSede || '');
-  const lastSessionDate = getLastSessionDate(courseData);
-  let luogoDataStr = interaziendaleConfig.luogoDataDichiarazione;
-  if (!luogoDataStr || luogoDataStr.includes('(') || luogoDataStr.includes('HSA') || luogoDataStr.includes('Via') || luogoDataStr.includes('http') || luogoDataStr.includes('www.')) {
-    luogoDataStr = `${onlyCity || 'Dalmine'}, ${lastSessionDate}`;
-  }
+  const luogoDataStr = resolveLuogoDataDichiarazione(courseData, interaziendaleConfig);
 
   return `
     <!-- TITOLO DICHIARAZIONE SOSTITUTIVA DI CERTIFICAZIONE -->
