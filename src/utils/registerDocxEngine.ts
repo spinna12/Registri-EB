@@ -4,7 +4,7 @@
  */
 
 import JSZip from 'jszip';
-import { RegisterCourseData, RegisterSession, RegisterParticipant, cleanDocenteName } from './registerExcelParser';
+import { RegisterCourseData, parseDocentiList } from './registerExcelParser';
 import { EBILOG_LOGO_BASE64, ANITA_LOGO_BASE64 } from './registerLogos';
 
 function escapeXml(unsafe: string): string {
@@ -516,13 +516,25 @@ export async function generateRegisterDocx(data: RegisterCourseData): Promise<Bl
         <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="20" w:after="20"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>FIRMA</w:t></w:r></w:p></w:tc>
       </w:tr>
       <!-- RIGHE DOCENTI: solo corsivo, senza grassetto per gli incarichi -->
+      ${(() => {
+        const docentiList = parseDocentiList(data.docente || '');
+        const docentiRows = docentiList.length > 0 ? docentiList : [''];
+        return docentiRows
+          .map((docName) => {
+            const nameParts = docName.split(/\s+/).filter(Boolean);
+            const docCognome = nameParts[0] || docName;
+            const docNome = nameParts.slice(1).join(' ');
+            return `
       <w:tr>
         <w:trPr><w:cantSplit/><w:trHeight w:val="280" w:hRule="atLeast"/></w:trPr>
         <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:ind w:left="120"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>DOCENTE</w:t></w:r></w:p></w:tc>
-        <w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(cleanDocenteName(data.docente).split(' ')[0] || cleanDocenteName(data.docente))}</w:t></w:r></w:p></w:tc>
-        <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(cleanDocenteName(data.docente).split(' ').slice(1).join(' '))}</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(docCognome)}</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(docNome)}</w:t></w:r></w:p></w:tc>
         <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p/></w:tc>
-      </w:tr>
+      </w:tr>`;
+          })
+          .join('');
+      })()}
       <w:tr>
         <w:trPr><w:cantSplit/><w:trHeight w:val="280" w:hRule="atLeast"/></w:trPr>
         <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:ind w:left="120"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>TUTOR</w:t></w:r></w:p></w:tc>
@@ -533,21 +545,23 @@ export async function generateRegisterDocx(data: RegisterCourseData): Promise<Bl
       <w:tr>
         <w:trPr><w:cantSplit/><w:trHeight w:val="280" w:hRule="atLeast"/></w:trPr>
         <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:ind w:left="120"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>COORDINATORE</w:t></w:r></w:p></w:tc>
-        <w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(data.coordinatore.split(' ')[0] || 'OLIVIERI')}</w:t></w:r></w:p></w:tc>
-        <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(data.coordinatore.split(' ').slice(1).join(' ') || 'CONSUELO')}</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml((data.coordinatore || '').split(' ')[0] || 'OLIVIERI')}</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml((data.coordinatore || '').split(' ').slice(1).join(' ') || 'CONSUELO')}</w:t></w:r></w:p></w:tc>
         <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p/></w:tc>
       </w:tr>
       <w:tr>
         <w:trPr><w:cantSplit/><w:trHeight w:val="280" w:hRule="atLeast"/></w:trPr>
         <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:ind w:left="120"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>RESP.LE PROGETTO</w:t></w:r></w:p></w:tc>
-        <w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(data.responsabileProgetto.split(' ').slice(0, -1).join(' ') || 'MELISE FRIGO')}</w:t></w:r></w:p></w:tc>
-        <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(data.responsabileProgetto.split(' ').slice(-1).join(' ') || 'PAOLA')}</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml((data.responsabileProgetto || '').split(' ').slice(0, -1).join(' ') || 'MELISE FRIGO')}</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml((data.responsabileProgetto || '').split(' ').slice(-1).join(' ') || 'PAOLA')}</w:t></w:r></w:p></w:tc>
         <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p/></w:tc>
       </w:tr>
   `;
 
-  // 20 righe vuote come da screenshot Desiderata 2
-  for (let i = 0; i < 20; i++) {
+  // Righe vuote di riempimento pagina 2 (mantiene impaginazione costante al crescere dei docenti)
+  const docentiExtraCount = Math.max(0, parseDocentiList(data.docente || '').length - 1);
+  const emptyFillerCount = Math.max(12, 20 - docentiExtraCount);
+  for (let i = 0; i < emptyFillerCount; i++) {
     docXml += `
       <w:tr>
         <w:trPr><w:cantSplit/><w:trHeight w:val="280" w:hRule="atLeast"/></w:trPr>
@@ -710,7 +724,7 @@ export async function generateRegisterDocx(data: RegisterCourseData): Promise<Bl
       { label: sess.argomento ? 'Argomento: ' + sess.argomento : 'Argomento' },                                       // Row 2 (N° 2)
       { empty: true },                                                                                                // Row 3 (N° 3)
       { isHours: true, startH: formattedStart, endH: formattedEnd },                                                  // Row 4 (N° 4)
-      { italic: 'Nominativo Docente ', bold: cleanDocenteName(sess.docente || data.docente) ? cleanDocenteName(sess.docente || data.docente) : '' }, // Row 5 (N° 5)
+      { italic: 'Nominativo Docente ', bold: parseDocentiList(sess.docente || data.docente || '').join(', ') }, // Row 5 (N° 5)
       { bold: 'Firma Docente' },                                                                                      // Row 6 (N° 6)
       { italic: 'Nominativo Codocente' },                                                                             // Row 7 (N° 7)
       { bold: 'Firma Codocente' },                                                                                    // Row 8 (N° 8)

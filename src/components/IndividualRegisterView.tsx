@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   Download,
   RotateCcw,
@@ -16,22 +16,19 @@ import {
   Globe,
   Calendar,
   Users,
-  Layers,
   Archive,
   ChevronDown,
   ChevronUp,
   Check,
   Building2,
-  Clock,
   FileCheck2,
 } from 'lucide-react';
 import {
   RegisterCourseData,
   RegisterSession,
-  RegisterParticipant,
   parseRegisterExcelClipboard,
   calculatePeriodo,
-  isPlatformUrl,
+  enrichClipboardTextWithHtmlLinks,
   isCodiceFiscale,
 } from '../utils/registerExcelParser';
 import {
@@ -57,7 +54,7 @@ const DEFAULT_INDIVIDUAL_COURSE_DATA: RegisterCourseData = {
   codiceCorso: 'EBL1072036',
   periodo: '19/10/2026',
   modalitaFormativa: 'TELEPRESENZA',
-  indirizzoSede: 'https://fad.ifoa.it/',
+  indirizzoSede: '',
   aziendaNome: 'DHL EXPRESS (ITALY) S.R.L.',
   codicePianoFormativo: 'ID: 1.072',
   bandoAnno: 'BANDO PER LA FORMAZIONE DEI LAVORATORI DELLE AZIENDE ADERENTI 2026',
@@ -92,6 +89,17 @@ interface IndividualRegisterViewProps {
   onCompanyDetected?: (company: CompanyOption) => void;
 }
 
+const LEGACY_DHL_PLATFORM_DEFAULTS = new Set([
+  'https://fad.ifoa.it/',
+  'CODICE FISCALE (maiuscolo)',
+  'DHL123_ (senza spazi)',
+]);
+
+function stripLegacyPlatformDefault(val?: string): string {
+  const trimmed = (val || '').trim();
+  return LEGACY_DHL_PLATFORM_DEFAULTS.has(trimmed) ? '' : trimmed;
+}
+
 export function IndividualRegisterView({
   selectedCompany,
   companyApplyVersion,
@@ -101,20 +109,32 @@ export function IndividualRegisterView({
     const saved = getStoredItem<RegisterCourseData>('individuale_data', DEFAULT_INDIVIDUAL_COURSE_DATA);
     return {
       ...saved,
+      indirizzoSede: stripLegacyPlatformDefault(saved.indirizzoSede),
       aziendaNome: selectedCompany.name,
       codicePianoFormativo: `ID: ${selectedCompany.planCode}`,
     };
   });
-  const [platformConfig, setPlatformConfig] = useState<IndividualPlatformConfig>(() =>
-    getStoredItem<IndividualPlatformConfig>('individuale_platform', DEFAULT_PLATFORM_CONFIG)
-  );
+  const [platformConfig, setPlatformConfig] = useState<IndividualPlatformConfig>(() => {
+    const savedPlatform = getStoredItem<IndividualPlatformConfig>('individuale_platform', DEFAULT_PLATFORM_CONFIG);
+    const savedData = getStoredItem<RegisterCourseData>('individuale_data', DEFAULT_INDIVIDUAL_COURSE_DATA);
+    const cleanedUrl =
+      stripLegacyPlatformDefault(savedPlatform.indirizzoUrl) ||
+      stripLegacyPlatformDefault(savedData.indirizzoSede);
+    return {
+      indirizzoUrl: cleanedUrl,
+      usernameFormula: stripLegacyPlatformDefault(savedPlatform.usernameFormula),
+      passwordFormula: stripLegacyPlatformDefault(savedPlatform.passwordFormula),
+    };
+  });
   const [currentParticipantIndex, setCurrentParticipantIndex] = useState<number>(0);
   const [pasteText, setPasteText] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState<boolean>(false);
   const [activeFormTab, setActiveFormTab] = useState<'percorso' | 'piattaforma' | 'sessioni' | 'allievi'>('percorso');
   const [isManualEditOpen, setIsManualEditOpen] = useState<boolean>(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Salva automaticamente le modifiche in localStorage
   useEffect(() => {
@@ -124,6 +144,14 @@ export function IndividualRegisterView({
   useEffect(() => {
     setStoredItem('individuale_platform', platformConfig);
   }, [platformConfig]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Compila automaticamente azienda e ID quando l'utente seleziona un'azienda dal selezionatore
   useEffect(() => {
@@ -136,47 +164,35 @@ export function IndividualRegisterView({
   }, [companyApplyVersion, selectedCompany.name, selectedCompany.planCode]);
 
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 4000);
   };
 
   const participants = data.partecipanti.length > 0 ? data.partecipanti : [
     { id: 'default', cognome: 'SIMI', nome: 'CAMILLA', codiceFiscale: 'SMICLL99L63B157A' }
   ];
 
+  useEffect(() => {
+    setCurrentParticipantIndex((prev) => Math.min(prev, Math.max(0, participants.length - 1)));
+  }, [participants.length]);
+
   const currentParticipant = participants[currentParticipantIndex] || participants[0];
   const totalParticipants = participants.length;
 
-  // Listener globale per consentire di premere Ctrl+V ovunque nella pagina
-  useEffect(() => {
-    const handleWindowPaste = (e: ClipboardEvent) => {
-      if (e.defaultPrevented) return;
-      const activeEl = document.activeElement;
-      const isOtherFormInput =
-        activeEl &&
-        ((activeEl.tagName === 'INPUT' && activeEl.getAttribute('type') !== 'button') ||
-          (activeEl.tagName === 'TEXTAREA' && activeEl !== textareaRef.current));
-
-      if (isOtherFormInput) return;
-
-      const pastedText = e.clipboardData?.getData('text');
-      if (pastedText && pastedText.trim()) {
-        e.preventDefault();
-        handleProcessExcelPaste(pastedText);
-      }
-    };
-
-    window.addEventListener('paste', handleWindowPaste);
-    return () => window.removeEventListener('paste', handleWindowPaste);
-  }, [data]);
-
   // Elaborazione blocco Excel copiato
-  const handleProcessExcelPaste = (textToParse: string) => {
-    if (!textToParse.trim()) {
+  const handleProcessExcelPaste = (textToParse: string, htmlText?: string) => {
+    const enrichedText = enrichClipboardTextWithHtmlLinks(textToParse, htmlText);
+    if (!enrichedText.trim()) {
       showToast('Incolla prima il testo delle celle da Excel.');
       return;
     }
-    const parsed = parseRegisterExcelClipboard(textToParse, data);
+    const parsed = parseRegisterExcelClipboard(enrichedText);
     const sessCount = parsed.sessioni?.length || 0;
     const partCount = parsed.partecipanti?.length || 0;
     const hasTitle = Boolean(parsed.titoloCorso && parsed.titoloCorso !== data.titoloCorso);
@@ -188,14 +204,13 @@ export function IndividualRegisterView({
       return;
     }
 
-    // Se nella colonna indirizzo c'è un URL, aggiorniamo la piattaforma
-    let nextPlatform = platformConfig;
-    if (parsed.indirizzoSede && isPlatformUrl(parsed.indirizzoSede)) {
-      nextPlatform = {
-        ...platformConfig,
-        indirizzoUrl: parsed.indirizzoSede || platformConfig.indirizzoUrl,
-      };
-      setPlatformConfig(nextPlatform);
+    // Copia fedelmente il contenuto della cella Piattaforma/Sede incollata da Excel
+    const resolvedSede = (parsed.indirizzoSede || '').trim();
+    if (resolvedSede) {
+      setPlatformConfig((prev) => ({
+        ...prev,
+        indirizzoUrl: resolvedSede,
+      }));
     }
 
     // Riconoscimento automatico azienda e ID dal catalogo se presenti nei dati incollati
@@ -211,7 +226,7 @@ export function IndividualRegisterView({
       ...parsed,
       titoloCorso: parsed.titoloCorso || data.titoloCorso,
       codiceCorso: parsed.codiceCorso || data.codiceCorso,
-      indirizzoSede: parsed.indirizzoSede || data.indirizzoSede,
+      indirizzoSede: resolvedSede || data.indirizzoSede,
       aziendaNome: matchedCompany ? matchedCompany.name : parsed.aziendaNome || data.aziendaNome,
       codicePianoFormativo: matchedCompany
         ? `ID: ${matchedCompany.planCode}`
@@ -237,6 +252,33 @@ export function IndividualRegisterView({
       `✓ Dati Excel importati: ${titleInfo ? `${titleInfo} · ` : ''}${sessCount} sessioni, ${partCount} allievi!${incompleteNote}`
     );
   };
+
+  const processPasteRef = useRef(handleProcessExcelPaste);
+  processPasteRef.current = handleProcessExcelPaste;
+
+  // Listener globale per consentire di premere Ctrl+V ovunque nella pagina
+  useEffect(() => {
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const activeEl = document.activeElement;
+      const isOtherFormInput =
+        activeEl &&
+        ((activeEl.tagName === 'INPUT' && activeEl.getAttribute('type') !== 'button') ||
+          (activeEl.tagName === 'TEXTAREA' && activeEl !== textareaRef.current));
+
+      if (isOtherFormInput) return;
+
+      const pastedText = e.clipboardData?.getData('text');
+      const pastedHtml = e.clipboardData?.getData('text/html');
+      if (pastedText && pastedText.trim()) {
+        e.preventDefault();
+        processPasteRef.current(pastedText, pastedHtml);
+      }
+    };
+
+    window.addEventListener('paste', handleWindowPaste);
+    return () => window.removeEventListener('paste', handleWindowPaste);
+  }, []);
 
   // Scarica il file Word del singolo allievo corrente
   const handleDownloadSingle = async () => {
@@ -315,7 +357,7 @@ export function IndividualRegisterView({
       codiceCorso: '',
       periodo: '',
       modalitaFormativa: 'TELEPRESENZA',
-      indirizzoSede: 'https://fad.ifoa.it/',
+      indirizzoSede: '',
       aziendaNome: selectedCompany.name,
       codicePianoFormativo: `ID: ${selectedCompany.planCode}`,
       bandoAnno: 'BANDO PER LA FORMAZIONE DEI LAVORATORI DELLE AZIENDE ADERENTI 2026',
@@ -326,6 +368,7 @@ export function IndividualRegisterView({
       sessioni: [],
       partecipanti: [],
     });
+    setPlatformConfig(DEFAULT_PLATFORM_CONFIG);
     setCurrentParticipantIndex(0);
     showToast('Nuovo corso avviato: pronto per incollare da Excel.');
   };
@@ -363,10 +406,11 @@ export function IndividualRegisterView({
             onChange={(e) => setPasteText(e.target.value)}
             onPaste={(e) => {
               const pasted = e.clipboardData?.getData('text');
+              const pastedHtml = e.clipboardData?.getData('text/html');
               if (pasted && pasted.trim()) {
                 e.preventDefault();
                 e.stopPropagation();
-                handleProcessExcelPaste(pasted);
+                handleProcessExcelPaste(pasted, pastedHtml);
               }
             }}
             placeholder="Clicca qui e premi Ctrl+V sulla tastiera per incollare le celle copiate da Excel..."
@@ -437,19 +481,37 @@ export function IndividualRegisterView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('Vuoi azzerare i dati correnti per un nuovo corso?')) {
-                handleClearForNewCourse();
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-            title="Svuota o ripristina per iniziare un nuovo corso"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-            <span>Nuovo Corso</span>
-          </button>
+          {confirmReset ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  handleClearForNewCourse();
+                  setConfirmReset(false);
+                }}
+                className="px-3 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer"
+              >
+                Conferma azzeramento
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+              >
+                Annulla
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+              title="Svuota o ripristina per iniziare un nuovo corso"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              <span>Nuovo Corso</span>
+            </button>
+          )}
         </div>
 
         {/* Pulsante Principale Gigante per la Segreteria */}
@@ -567,7 +629,7 @@ export function IndividualRegisterView({
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>Credenziali Piattaforma</span>
+            <span>Piattaforma / Sede</span>
           </button>
 
           <button
@@ -658,33 +720,40 @@ export function IndividualRegisterView({
           </div>
         )}
 
-        {/* Tab 2: Piattaforma */}
+        {/* Tab 2: Piattaforma / Sede */}
         {activeFormTab === 'piattaforma' && (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-700 text-[11px] mb-1">Indirizzo URL Piattaforma</label>
+              <label className="block font-semibold text-slate-700 text-[11px] mb-1">Piattaforma / Sede</label>
               <input
                 type="text"
-                value={platformConfig.indirizzoUrl}
-                onChange={(e) => setPlatformConfig({ ...platformConfig, indirizzoUrl: e.target.value })}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs font-mono shadow-2xs"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 text-[11px] mb-1">Istruzioni Username</label>
-              <input
-                type="text"
-                value={platformConfig.usernameFormula}
-                onChange={(e) => setPlatformConfig({ ...platformConfig, usernameFormula: e.target.value })}
+                value={data.indirizzoSede || platformConfig.indirizzoUrl}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setPlatformConfig({ ...platformConfig, indirizzoUrl: nextVal });
+                  setData((prev) => ({ ...prev, indirizzoSede: nextVal }));
+                }}
+                placeholder="es. Microsoft Teams o indirizzo sede"
                 className="w-full px-3 py-1.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs font-sans shadow-2xs"
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 text-[11px] mb-1">Istruzioni Password</label>
+              <label className="block font-semibold text-slate-700 text-[11px] mb-1">Username (opzionale)</label>
+              <input
+                type="text"
+                value={platformConfig.usernameFormula}
+                onChange={(e) => setPlatformConfig({ ...platformConfig, usernameFormula: e.target.value })}
+                placeholder="Lascia vuoto se non richiesto"
+                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs font-sans shadow-2xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 text-[11px] mb-1">Password (opzionale)</label>
               <input
                 type="text"
                 value={platformConfig.passwordFormula}
                 onChange={(e) => setPlatformConfig({ ...platformConfig, passwordFormula: e.target.value })}
+                placeholder="Lascia vuoto se non richiesto"
                 className="w-full px-3 py-1.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs font-sans shadow-2xs"
               />
             </div>
@@ -1024,10 +1093,16 @@ export function IndividualRegisterView({
                   <td className="border-r border-slate-900 px-2 py-1 font-normal font-mono text-slate-900 text-center align-middle">
                     {currentParticipant.codiceFiscale}
                   </td>
-                  <td className="px-3 py-1 text-center text-[11pt] leading-tight text-slate-800 align-middle break-words break-all">
-                    <div>Indirizzo: {platformConfig.indirizzoUrl}</div>
-                    <div>Username: {platformConfig.usernameFormula}</div>
-                    <div>Password: {platformConfig.passwordFormula}</div>
+                  <td className="px-3 py-1 text-center text-[11pt] leading-tight text-slate-800 align-middle break-words">
+                    {(data.indirizzoSede || platformConfig.indirizzoUrl || '').trim() && (
+                      <div>{(data.indirizzoSede || platformConfig.indirizzoUrl || '').trim()}</div>
+                    )}
+                    {platformConfig.usernameFormula.trim() && (
+                      <div>Username: {platformConfig.usernameFormula.trim()}</div>
+                    )}
+                    {platformConfig.passwordFormula.trim() && (
+                      <div>Password: {platformConfig.passwordFormula.trim()}</div>
+                    )}
                   </td>
                 </tr>
               </tbody>

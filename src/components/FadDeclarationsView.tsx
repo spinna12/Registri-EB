@@ -41,7 +41,6 @@ import {
 } from '../utils/docxEngine';
 import {
   parseExcelClipboardRows,
-  formatParticipantsToExcelText,
   ParsedParticipant,
   DEFAULT_DATA_FINE_CORSO,
   normalizeItalianDate,
@@ -101,6 +100,7 @@ export function FadDeclarationsView({
   });
 
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'info' | 'success' | 'error' } | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [batchDate, setBatchDate] = useState(DEFAULT_DATA_FINE_CORSO);
   const [showBatchDatePrompt, setShowBatchDatePrompt] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -109,6 +109,7 @@ export function FadDeclarationsView({
   // Box incolla rapido
   const [pasteText, setPasteText] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Salva automaticamente le modifiche in localStorage
   useEffect(() => {
@@ -118,6 +119,14 @@ export function FadDeclarationsView({
   useEffect(() => {
     setStoredItem('fad_template_config', templateConfig);
   }, [templateConfig]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Compila automaticamente azienda e ID quando l'utente seleziona un'azienda dal selezionatore
   useEffect(() => {
@@ -134,8 +143,14 @@ export function FadDeclarationsView({
   }, [companyApplyVersion, selectedCompany]);
 
   const showToast = (text: string, type: 'info' | 'success' | 'error' = 'info') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), 3500);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 3500);
   };
 
   useEffect(() => {
@@ -364,16 +379,6 @@ export function FadDeclarationsView({
     applyPastedExcelData(text, targetIdx);
   };
 
-  const handleCopyCurrentToClipboard = async () => {
-    try {
-      const text = formatParticipantsToExcelText(participants);
-      await navigator.clipboard.writeText(text);
-      showToast('Copiato negli appunti nel formato compatibile con Excel!', 'success');
-    } catch {
-      showToast('Impossibile copiare negli appunti.', 'error');
-    }
-  };
-
   const handleAddEmptyRow = () => {
     const lastDate = participants[participants.length - 1]?.dataFineCorso || DEFAULT_DATA_FINE_CORSO;
     const newP: ParsedParticipant = {
@@ -409,10 +414,9 @@ export function FadDeclarationsView({
   };
 
   const handleClearAll = () => {
-    if (confirm('Vuoi davvero rimuovere tutti i partecipanti inseriti?')) {
-      setParticipants([]);
-      showToast('Tutte le righe sono state rimosse.', 'info');
-    }
+    setParticipants([]);
+    setConfirmClear(false);
+    showToast('Tutte le righe sono state rimosse.', 'info');
   };
 
   const handleApplyBatchDate = () => {
@@ -652,15 +656,34 @@ export function FadDeclarationsView({
               <span>Modifica Modello FAD</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleClearAll}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-              title="Svuota la lista partecipanti"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-              <span>Svuota Lista</span>
-            </button>
+            {confirmClear ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleClearAll}
+                  className="px-3 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer"
+                >
+                  Conferma svuota
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                >
+                  Annulla
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                title="Svuota la lista partecipanti"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+                <span>Svuota Lista</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -801,14 +824,33 @@ export function FadDeclarationsView({
                 )}
 
                 {participants.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleClearAll}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                    title="Svuota tutte le righe"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  confirmClear ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={handleClearAll}
+                        className="px-2.5 py-1 text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-md transition-colors cursor-pointer"
+                      >
+                        Conferma
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClear(false)}
+                        className="px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
+                      >
+                        Annulla
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(true)}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                      title="Svuota tutte le righe"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )
                 )}
               </div>
             </div>

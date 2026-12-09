@@ -832,31 +832,6 @@ export async function generateSingleInteraziendaleDocx(
 }
 
 /**
- * Genera un unico file Word (.docx) cumulativo contenente per ciascun allievo le sue 2 pagine:
- * Allievo 1 (Pag. 1 e Pag. 2) -> Allievo 2 (Pag. 1 e Pag. 2) -> ...
- */
-export async function generateCombinedInteraziendaleDocx(
-  courseData: RegisterCourseData,
-  platformConfig: IndividualPlatformConfig = DEFAULT_PLATFORM_CONFIG,
-  interaziendaleConfig: InteraziendaleConfig = DEFAULT_INTERAZIENDALE_CONFIG
-): Promise<Blob> {
-  globalDocIdCounter = 1;
-  const participants = courseData.partecipanti.length > 0 ? courseData.partecipanti : [
-    { id: 'default', cognome: 'PORCO', nome: 'RAFFAELE', codiceFiscale: 'PRCRFL94M12D086M' }
-  ];
-
-  const pageBreakXml = '<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:br w:type="page"/></w:r></w:p>';
-  const allPartsXml = participants.map((p) => {
-    const page1 = buildPage1FoglioFirmaXml(p, courseData, platformConfig);
-    const page2 = buildPage2DichiarazioneXml(p, courseData, interaziendaleConfig);
-    return page1 + page2;
-  }).join(pageBreakXml);
-
-  const docXml = assembleInteraziendaleDocxXml(allPartsXml);
-  return packageZipDocx(docXml);
-}
-
-/**
  * Genera un archivio ZIP contenente un file Word (.docx) separato di 2 pagine per ciascun allievo.
  * Nel caso di 2 o più partecipanti garantisce che ogni allievo abbia il proprio file singolo.
  */

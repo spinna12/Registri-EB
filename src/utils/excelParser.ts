@@ -332,14 +332,3 @@ export function parseExcelClipboardRows(
 
   return results;
 }
-
-
-
-/**
- * Converte la lista dei partecipanti in testo con celle separate da tabulazione (TSV Excel).
- */
-export function formatParticipantsToExcelText(participants: ParsedParticipant[]): string {
-  return participants
-    .map((p) => `${p.cognome}\t${p.nome}\t${p.codiceFiscale}\t${p.dataFineCorso || ''}`)
-    .join('\n');
-}

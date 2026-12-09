@@ -8,15 +8,15 @@ import { RegisterCourseData, RegisterParticipant, RegisterSession } from './regi
 import { ANITA_LOGO_BASE64, EBILOG_LOGO_BASE64 } from './registerLogos';
 
 export interface IndividualPlatformConfig {
-  indirizzoUrl: string; // es. "https://fad.ifoa.it/"
-  usernameFormula: string; // es. "CODICE FISCALE (maiuscolo)"
-  passwordFormula: string; // es. "DHL123_ (senza spazi)"
+  indirizzoUrl: string;
+  usernameFormula: string;
+  passwordFormula: string;
 }
 
 export const DEFAULT_PLATFORM_CONFIG: IndividualPlatformConfig = {
-  indirizzoUrl: 'https://fad.ifoa.it/',
-  usernameFormula: 'CODICE FISCALE (maiuscolo)',
-  passwordFormula: 'DHL123_ (senza spazi)',
+  indirizzoUrl: '',
+  usernameFormula: '',
+  passwordFormula: '',
 };
 
 function escapeXml(unsafe: string): string {
@@ -97,15 +97,15 @@ function buildIndividualPageXml(
   participant: RegisterParticipant,
   courseData: RegisterCourseData,
   platformConfig: IndividualPlatformConfig,
-  pageNum: number,
-  totalParticipants: number
+  pageNum: number
 ): string {
   const sessions = courseData.sessioni || [];
   const totalHours = courseData.oreTotali || sessions.reduce((acc, s) => acc + s.ore, 0);
-  const codicePiano = courseData.codicePianoFormativo || 'ID: 1.072';
-  const azienda = courseData.aziendaNome || 'DHL EXPRESS (ITALY) SRL';
-  const titoloCorso = courseData.titoloCorso || 'AGGIORNAMENTO PER PREPOSTI';
-  const codiceAzione = courseData.codiceCorso || 'EBL1072036';
+  const codicePiano = courseData.codicePianoFormativo || '';
+  const azienda = courseData.aziendaNome || '';
+  const titoloCorso = courseData.titoloCorso || '';
+  const codiceAzione = courseData.codiceCorso || '';
+  const resolvedIndirizzo = (courseData.indirizzoSede || platformConfig.indirizzoUrl || '').trim();
 
   const totalSessionRows = Math.max(10, sessions.length);
 
@@ -319,9 +319,29 @@ function buildIndividualPageXml(
         <w:tc><w:tcPr><w:tcW w:w="3200" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(participant.nome || '')}</w:t></w:r></w:p></w:tc>
         <w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(participant.codiceFiscale || '')}</w:t></w:r></w:p></w:tc>
         <w:tc><w:tcPr><w:tcW w:w="5200" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>
-          <w:p><w:pPr><w:spacing w:before="0" w:after="20"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>Indirizzo: ${escapeXml(platformConfig.indirizzoUrl)}</w:t></w:r></w:p>
-          <w:p><w:pPr><w:spacing w:before="0" w:after="20"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>Username: ${escapeXml(platformConfig.usernameFormula)}</w:t></w:r></w:p>
-          <w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>Password: ${escapeXml(platformConfig.passwordFormula)}</w:t></w:r></w:p>
+          ${(() => {
+            const userVal = (platformConfig.usernameFormula || '').trim();
+            const passVal = (platformConfig.passwordFormula || '').trim();
+            const lines: string[] = [];
+            if (resolvedIndirizzo) {
+              lines.push(resolvedIndirizzo);
+            }
+            if (userVal) {
+              lines.push(`Username: ${userVal}`);
+            }
+            if (passVal) {
+              lines.push(`Password: ${passVal}`);
+            }
+            if (lines.length === 0) {
+              return `<w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr></w:p>`;
+            }
+            return lines
+              .map((line, i) => {
+                const afterSpace = i < lines.length - 1 ? '20' : '0';
+                return `<w:p><w:pPr><w:spacing w:before="0" w:after="${afterSpace}"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(line)}</w:t></w:r></w:p>`;
+              })
+              .join('\n          ');
+          })()}
         </w:tc>
       </w:tr>
     </w:tbl>
@@ -582,7 +602,7 @@ export async function generateSingleIndividualDocx(
   platformConfig: IndividualPlatformConfig = DEFAULT_PLATFORM_CONFIG
 ): Promise<Blob> {
   globalDocIdCounter = 1;
-  const pageXml = buildIndividualPageXml(participant, courseData, platformConfig, 1, 1);
+  const pageXml = buildIndividualPageXml(participant, courseData, platformConfig, 1);
   const docXml = assembleDocxXml(pageXml);
   return packageZipDocx(docXml);
 }
@@ -602,7 +622,7 @@ export async function generateCombinedIndividualDocx(
 
   const pageBreakXml = '<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:br w:type="page"/></w:r></w:p>';
   const pagesXml = participants.map((p, idx) => {
-    return buildIndividualPageXml(p, courseData, platformConfig, idx + 1, participants.length);
+    return buildIndividualPageXml(p, courseData, platformConfig, idx + 1);
   }).join(pageBreakXml);
 
   const docXml = assembleDocxXml(pagesXml);

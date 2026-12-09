@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import {
   FileText,
   BookOpen,
@@ -80,12 +80,27 @@ export default function App() {
   );
   const [companyApplyVersion, setCompanyApplyVersion] = useState<number>(0);
   const [notification, setNotification] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
 
   const selectedCompany = getCompanyById(selectedCompanyId);
 
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
   const showNotice = useCallback((text: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
     setNotification(text);
-    setTimeout(() => setNotification(null), 3500);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNotification(null);
+      noticeTimerRef.current = null;
+    }, 3500);
   }, []);
 
   const handleChangeSection = (section: SectionType) => {

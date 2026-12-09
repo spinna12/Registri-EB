@@ -130,6 +130,32 @@ export function cleanDocenteName(raw: string): string {
 }
 
 /**
+ * Estrae una lista ordinata e deduplicata di docenti da una stringa singola o multipla
+ * (es. "COGNOME NOME E COGNOME NOME", "ROSSI MARIO, BIANCHI LUCA", "ROSSI / BIANCHI", ecc.)
+ */
+export function parseDocentiList(raw: string): string[] {
+  if (!raw) return [];
+  const preCleaned = cleanDocenteName(raw);
+  if (!preCleaned) return [];
+
+  const chunks = preCleaned
+    .split(/(?:\s+[eE]\s+|\s*[,;&/|\n+]+\s*|\s+[-–—]\s+)/)
+    .map((chunk) => cleanDocenteName(chunk))
+    .filter((chunk) => chunk.length >= 3);
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const name of chunks) {
+    const key = name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(name);
+    }
+  }
+  return unique;
+}
+
+/**
  * Determina se una stringa rappresenta una ragione sociale aziendale
  */
 export function isCompanyName(val: string): boolean {
@@ -139,16 +165,143 @@ export function isCompanyName(val: string): boolean {
 }
 
 /**
- * Verifica se la stringa è un URL di piattaforma formativa (es. https://www.vegaformazione.it/..., www...., fad.ifoa.it)
+ * Estrae un URL di piattaforma formativa da una cella (anche se preceduto/seguito da testo, etichette o note)
+ */
+export function extractPlatformUrl(val: string): string | null {
+  if (!val) return null;
+  const clean = val.trim();
+  if (!clean) return null;
+
+  // 1. URL espliciti con http://, https:// o www.
+  const explicitMatch = clean.match(/\b((?:https?:\/\/|www\.)[^\s<>"']+)/i);
+  if (explicitMatch) {
+    let url = explicitMatch[1].replace(/[.,;>]+$/, '');
+    // Rimuove eventuale ')' finale non bilanciata (es. "(https://zoom.us/j/123)")
+    while (url.endsWith(')')) {
+      const openCount = (url.match(/\(/g) || []).length;
+      const closeCount = (url.match(/\)/g) || []).length;
+      if (closeCount > openCount) {
+        url = url.slice(0, -1);
+      } else {
+        break;
+      }
+    }
+    return url;
+  }
+
+  // 2. Domini senza protocollo (es. fad.ifoa.it, meet.google.com/abc-defg-hij, teams.microsoft.com/...)
+  const tokens = clean.split(/\s+/);
+  for (const rawToken of tokens) {
+    const token = rawToken.replace(/^[<("']+|[.,;>)"']+$/g, '');
+    if (!token || token.includes('@')) continue;
+    if (
+      /^(?:[a-z0-9-]{2,}\.)+(?:it|com|org|net|eu|edu|gov|io|us|me|co|info|biz|tv|cc|app|live|cloud|online|academy|school|training)(?:\/\S*)?$/i.test(
+        token
+      ) ||
+      /^(?:[a-z0-9-]{2,}\.)+[a-z]{2,10}\/\S+$/i.test(token)
+    ) {
+      return token;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Verifica se la stringa è o contiene un URL di piattaforma formativa (es. https://www.vegaformazione.it/..., www...., fad.ifoa.it)
  */
 export function isPlatformUrl(val: string): boolean {
+  return extractPlatformUrl(val) !== null;
+}
+
+/**
+ * Riconosce nomi testuali espliciti di piattaforme o aule virtuali (es. "Teams", "Zoom", "Piattaforma FAD")
+ */
+export function isPlatformName(val: string): boolean {
   if (!val) return false;
   const clean = val.trim();
-  if (/^(?:https?:\/\/|www\.)\S+$/i.test(clean)) return true;
-  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/\S*)?$/i.test(clean) && !/\s/.test(clean)) {
-    return true;
+  if (!clean || isCompanyName(clean) || isLikelyCodiceFiscale(clean) || isDateFormat(clean)) {
+    return false;
   }
-  return false;
+  if (MODALITA_FORMATIVA_REGEX.test(clean)) return false;
+  if (/\binserimento\s+in\s+piattaforma\b/i.test(clean)) return false;
+
+  return (
+    /^(?:zoom|teams|meet|webex|skype|gotomeeting|aula\s+virtuale|piattaforma)$/i.test(clean) ||
+    /\b(?:microsoft\s+teams|google\s+meet|cisco\s+webex|gotomeeting|bluejeans|aula\s+virtuale|piattaforma\s+(?:fad|zoom|teams|meet|webex|ifoa|formazione|formativa|e-?learning|[a-z0-9.-]+))\b/i.test(
+      clean
+    )
+  );
+}
+
+/**
+ * Arricchisce il testo copiato da Excel (TSV) estraendo gli URL reali dai collegamenti ipertestuali HTML (<a href="https://...">)
+ * quando nella cella Excel il testo visibile è solo un'etichetta (es. "Link", "Teams", "Clicca qui") o un URL troncato.
+ */
+export function enrichClipboardTextWithHtmlLinks(plainText: string, htmlText?: string): string {
+  if (!plainText || !htmlText || typeof DOMParser === 'undefined') return plainText;
+  if (!/href\s*=\s*["']https?:\/\//i.test(htmlText)) return plainText;
+
+  try {
+    const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+    const trs = Array.from(doc.querySelectorAll('table tr'));
+    if (trs.length === 0) return plainText;
+
+    const matrix = parseExcelTsvRows(plainText);
+    if (matrix.length === 0) return plainText;
+
+    // Cerca eventuali indici di colonna header che rappresentano Piattaforma/Sede/Link
+    const linkColIndices = new Set<number>();
+    matrix.forEach((row) => {
+      row.forEach((cell, idx) => {
+        if (/^(?:indirizzo|sede|luogo|piattaforma|sede\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|indirizzo\s*\/\s*piattaforma|link|url|aula)/i.test(cell.trim())) {
+          linkColIndices.add(idx);
+        }
+      });
+    });
+
+    let modified = false;
+    const htmlRows = trs
+      .map((tr) => Array.from(tr.querySelectorAll('td, th')))
+      .filter((cells) => cells.some((c) => (c.textContent || '').trim().length > 0));
+
+    if (htmlRows.length === matrix.length) {
+      for (let r = 0; r < matrix.length; r++) {
+        const htmlCells = htmlRows[r];
+        for (let c = 0; c < Math.min(matrix[r].length, htmlCells.length); c++) {
+          const anchor = htmlCells[c].querySelector('a[href^="http://"], a[href^="https://"]');
+          if (!anchor) continue;
+          const href = (anchor.getAttribute('href') || '').trim();
+          if (!href) continue;
+
+          const cellText = matrix[r][c].trim();
+          if (isCompanyName(cellText)) continue;
+
+          const existingUrl = extractPlatformUrl(cellText);
+          const isTruncatedUrl =
+            existingUrl &&
+            href.toLowerCase().startsWith(existingUrl.replace(/\.{3}$/, '').toLowerCase()) &&
+            href.length > existingUrl.length;
+          const isLinkLabel =
+            !existingUrl &&
+            (linkColIndices.has(c) ||
+              /^(?:link|url|teams|zoom|meet|webex|fad|piattaforma|aula(?:\s+virtuale)?|clicca(?:\s+qui)?|accedi|entra|collegamento|riunione|stanza|webinar|videoconferenza)\b/i.test(
+                cellText
+              ));
+
+          if (isTruncatedUrl || isLinkLabel) {
+            matrix[r][c] = href;
+            modified = true;
+          }
+        }
+      }
+    }
+
+    if (!modified) return plainText;
+    return matrix.map((row) => row.join('\t')).join('\n');
+  } catch {
+    return plainText;
+  }
 }
 
 /**
@@ -176,14 +329,17 @@ export function extractNormalizedTimeRange(val: string): string | null {
  * Determina se una stringa rappresenta un indirizzo, la sede di svolgimento o un URL piattaforma del corso
  */
 export function isAddress(val: string): boolean {
-  if (!val || val.length < 5) return false;
+  if (!val) return false;
   const clean = val.trim();
+  if (clean.length < 4) return false;
 
   // Esclude codici fiscali (inclusi 15 caratteri incompleti)
   if (isLikelyCodiceFiscale(clean)) return false;
 
-  // Riconosce URL di piattaforme (https://..., http://..., www...., domini)
-  if (isPlatformUrl(clean)) return true;
+  // Riconosce URL o nomi espliciti di piattaforme (https://..., www...., Teams, Zoom, Piattaforma...)
+  if (isPlatformUrl(clean) || isPlatformName(clean)) return true;
+
+  if (clean.length < 5) return false;
 
   // Esclude codici corso (es. EBL1072014, EBL1072031)
   if (/\bEBL\w+/i.test(clean)) return false;
@@ -199,18 +355,27 @@ export function isAddress(val: string): boolean {
   // Esclude orari puri (es. 10:00-13:00)
   if (/^\d{1,2}[:.]\d{2}/.test(clean)) return false;
 
-  // Esclude titoli tipici di corso se non contengono vie/indirizzi
-  if (/\b(?:corso|addetti|conduzione|formazione|aggiornamento|patentino|modulo)\b/i.test(clean) &&
-      !/\b(?:via|viale|piazza|c\.so|aeroporto|interporto|zona|strada|presso)\b/i.test(clean)) {
+  // Indicatori espliciti di via/strada/sede e CAP
+  const hasStreetIndicator = /\b(?:via|v\.le|viale|p\.zza|piazza|c\.so|corso\s+[a-zà-ÿ]{3,}|largo|strada|str\.|vicolo|contrada|localit[aà]|loc\.|interporto|zona\s+industriale|z\.i\.|aeroporto|c\/o|presso)\b/i.test(clean);
+  const hasCapWithCity = /\b\d{5}\b\s+[A-Za-z]/i.test(clean);
+
+  // Esclude ragioni sociali pure con sola provincia (es. "ROSSI TRASPORTI S.R.L. (MI)") se prive di via o CAP
+  if (isCompanyName(clean) && !hasStreetIndicator && !hasCapWithCity) {
     return false;
   }
 
-  // Indicatori espliciti di via/strada/sede
-  const hasStreetIndicator = /\b(?:via|v\.le|viale|p\.zza|piazza|c\.so|corso\s+[a-zà-ÿ]{3,}|largo|strada|str\.|vicolo|contrada|localit[aà]|loc\.|interporto|zona\s+industriale|z\.i\.|aeroporto|c\/o|presso)\b/i.test(clean);
-  const hasCapWithCity = /\b\d{5}\b\s+[A-Za-z]/i.test(clean);
+  // Esclude titoli tipici di corso se non contengono vie/indirizzi o CAP
+  if (
+    /\b(?:corso|addetti|conduzione|formazione|aggiornamento|patentino|modulo|primo\s*soccorso|antincendio|preposti|dirigenti|lavoratori|carrelli|haccp|sicurezza|rls|rspp|d\.?lgs|81\/08)\b/i.test(clean) &&
+    !hasStreetIndicator &&
+    !hasCapWithCity
+  ) {
+    return false;
+  }
+
   const hasProvince = /\([A-Z]{2}\)/.test(clean) && clean.length >= 6;
   const hasFacilityKeyword = /\b(?:hub|gateway|gtw|sede|stabilimento|filiale|magazzino|terminal|hangar)\b/i.test(clean) && clean.length > 8;
-  const hasSedeLabel = /^(?:sede|indirizzo|luogo)(?:\s+di\s+svolgimento|\s+corso)?\s*[:=-]/i.test(clean);
+  const hasSedeLabel = /^(?:sede|indirizzo|luogo|piattaforma|link|url)(?:\s+di\s+svolgimento|\s+corso|\s+piattaforma)?\s*[:=-]/i.test(clean);
   const hasHouseNumber = /,\s*\d+[\w/]*\b/.test(clean);
 
   return hasStreetIndicator || hasCapWithCity || hasProvince || hasFacilityKeyword || hasSedeLabel || (hasHouseNumber && clean.length > 10);
@@ -221,16 +386,21 @@ export function isAddress(val: string): boolean {
  * (es. "DHL EXPRESS (Italy) Srl Via del Maggiolino, 80/82 00155 Roma Maggiolino (RM)")
  */
 export function extractAziendaAndSede(raw: string): { azienda: string; sede: string } {
-  const clean = raw.replace(/^(?:sede|indirizzo|luogo(?:\s+di\s+svolgimento)?|piattaforma)\s*[:=-]\s*/i, '').replace(/\s+/g, ' ').trim();
-  if (isPlatformUrl(clean)) {
-    return { azienda: '', sede: clean };
-  }
+  const clean = raw
+    .replace(/^(?:sede|indirizzo|luogo(?:\s+di\s+svolgimento)?|piattaforma|link(?:\s+piattaforma)?|url)\s*[:=-]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   let azienda = '';
   const sede = clean;
 
-  const compMatch = clean.match(/^([A-Za-z0-9\s&().'-]+?\b(?:S\.?[Rr]\.?[Ll]\.?|S\.?[Pp]\.?[Aa]\.?|S\.?[Nn]\.?[Cc]\.?|S\.?[Aa]\.?[Ss]\.?|Inc\.?|Ltd\.?))\s+(.+)$/i);
-  if (compMatch) {
-    azienda = compMatch[1].trim();
+  if (!isPlatformUrl(clean)) {
+    const compMatch = clean.match(
+      /^([A-Za-z0-9\s&().'-]+?\b(?:S\.?[Rr]\.?[Ll]\.?|S\.?[Pp]\.?[Aa]\.?|S\.?[Nn]\.?[Cc]\.?|S\.?[Aa]\.?[Ss]\.?|Inc\.?|Ltd\.?))\s+(.+)$/i
+    );
+    if (compMatch) {
+      azienda = compMatch[1].trim();
+    }
   }
 
   return { azienda, sede };
@@ -245,7 +415,7 @@ export function isExcludedColumnHeader(headerText: string): boolean {
   if (!headerText) return false;
   const h = headerText.toLowerCase().trim();
   // Non escludere una colonna esplicita Indirizzo/Piattaforma o Piattaforma/Sede
-  if (/^(?:indirizzo\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|piattaforma)$/i.test(h)) {
+  if (/^(?:indirizzo\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|sede\s*\/\s*piattaforma|piattaforma|link(?:\s+piattaforma)?|url(?:\s+piattaforma)?)$/i.test(h)) {
     return false;
   }
   return (
@@ -410,10 +580,7 @@ export function parseExcelTsvRows(rawText: string): string[][] {
  * - Identifica i partecipanti solo tramite validazione rigorosa del Codice Fiscale, evitando che nomi di 16 caratteri o sedi
  *   vengano interpretati erroneamente come allievi.
  */
-export function parseRegisterExcelClipboard(
-  rawText: string,
-  _existingData: RegisterCourseData = DEFAULT_REGISTER_DATA
-): Partial<RegisterCourseData> {
+export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCourseData> {
   const trimmed = rawText.trim();
   if (!trimmed) return {};
 
@@ -421,6 +588,14 @@ export function parseRegisterExcelClipboard(
   if (matrix.length === 0) return {};
 
   const result: Partial<RegisterCourseData> = {};
+  const collectedDocenti: string[] = [];
+  const addDocentiFromRaw = (rawVal: string) => {
+    for (const d of parseDocentiList(rawVal)) {
+      if (!collectedDocenti.some((x) => x.toLowerCase() === d.toLowerCase())) {
+        collectedDocenti.push(d);
+      }
+    }
+  };
   const extractedSessions: RegisterSession[] = [];
   const extractedParticipants: RegisterParticipant[] = [];
   const participantCfSet = new Set<string>();
@@ -440,10 +615,10 @@ export function parseRegisterExcelClipboard(
       if (!result.codiceCorso && /^(?:codice|codice\s+corso|cod\.?\s*corso|codice\s+azione|id\s+corso|avviso|piano)\s*[:=-]?$/i.test(cell0)) {
         result.codiceCorso = cell1.replace(/^(?:codice|cod\.?)\s*[:=-]\s*/i, '').trim().toUpperCase();
       }
-      if (!result.docente && /^(?:docente|formatore|trainer|insegnante|istruttore)\s*[:=-]?$/i.test(cell0)) {
-        result.docente = cleanDocenteName(cell1);
+      if (/^(?:docent[ei]|formator[ei]|trainer|insegnant[ei]|istruttori?)\s*[:=-]?$/i.test(cell0)) {
+        addDocentiFromRaw(cell1);
       }
-      if (!result.indirizzoSede && /^(?:sede|luogo|indirizzo|sede\s+corso|sede\s+di\s+svolgimento)\s*[:=-]?$/i.test(cell0)) {
+      if (!result.indirizzoSede && /^(?:sede|luogo|indirizzo|sede\s+corso|sede\s+di\s+svolgimento|piattaforma|piattaforma\s*\/\s*sede|sede\s*\/\s*piattaforma|indirizzo\s*\/\s*piattaforma|link(?:\s+piattaforma)?|url(?:\s+piattaforma)?)\s*[:=-]?$/i.test(cell0)) {
         const extracted = extractAziendaAndSede(cell1);
         result.indirizzoSede = extracted.sede;
         if (extracted.azienda && !result.aziendaNome) result.aziendaNome = extracted.azienda.toUpperCase();
@@ -482,7 +657,7 @@ export function parseRegisterExcelClipboard(
   for (let r = 0; r < matrix.length; r++) {
     const parts = matrix[r];
     const matchCount = parts.filter((p) =>
-      /^(?:n\.|titolo|ore\s*totali|codice|data|ore|orario|inserimento|modalit|indirizzo|docente|cognome|nome|codice\s*fiscale|cf)\b/i.test(p.trim())
+      /^(?:n\.|titolo|ore\s*totali|codice|data|ore|orario|inserimento|modalit|indirizzo|piattaforma|sede|luogo|link|url|docente|cognome|nome|codice\s*fiscale|cf)\b/i.test(p.trim())
     ).length;
 
     if (matchCount >= 2) {
@@ -506,9 +681,12 @@ export function parseRegisterExcelClipboard(
           colIdxSessionOrario = idx;
         } else if (/^(?:modalit[aà]|modalita(?:\s+formativa)?)\b/i.test(h)) {
           colIdxModalita = idx;
-        } else if (/^(?:indirizzo|sede|luogo|luogo\s*(?:di\s*)?svolgimento|citt[aà]|localit[aà]|indirizzo\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|piattaforma)\b/i.test(h)) {
+        } else if (
+          !/\b(?:e-?mail|mail|pec|residenza|domicilio)\b/i.test(h) &&
+          /^(?:indirizzo|sede|luogo|luogo\s*(?:di\s*)?svolgimento|citt[aà]|localit[aà]|indirizzo\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|sede\s*\/\s*piattaforma|piattaforma|link(?:\s+(?:piattaforma|aula|lezione|corso|telepresenza|teams|zoom|meet))?|url(?:\s+(?:piattaforma|lezione))?|aula\s*(?:\/\s*piattaforma|virtuale))\b/i.test(h)
+        ) {
           colIdxSede = idx;
-        } else if (/^(?:docente|formatore|trainer|nominativo\s+docente)\b/i.test(h)) {
+        } else if (/^(?:docent[ei]|formator[ei]|trainer|nominativo\s+docent[ei])\b/i.test(h)) {
           colIdxDocente = idx;
         } else if (/^cognome\b/i.test(h)) {
           colIdxCognome = idx;
@@ -617,9 +795,27 @@ export function parseRegisterExcelClipboard(
       }
     }
 
-    // 3e. Trova colonna Sede
+    // 3e. Trova colonna Sede / Piattaforma (priorità ai link web rispetto a indirizzi euristici)
     if (colIdxSede === -1) {
+      const skipCols = new Set([colIdxCf, colIdxCognome, colIdxNome, colIdxCodice, colIdxSessionDate, colIdxSessionOrario]);
+      // Passaggio 1: cerca colonna con URL piattaforma (https://..., www...., teams/zoom/meet/fad...)
       for (let c = 0; c < 30; c++) {
+        if (skipCols.has(c) || excludedColumnIndices.has(c)) continue;
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (isPlatformUrl(matrix[r][c] || '')) {
+            colIdxSede = c;
+            break;
+          }
+        }
+        if (colIdxSede !== -1) break;
+      }
+    }
+    if (colIdxSede === -1) {
+      const skipCols = new Set([colIdxCf, colIdxCognome, colIdxNome, colIdxCodice, colIdxSessionDate, colIdxSessionOrario, colIdxTitolo]);
+      // Passaggio 2: cerca colonna con indirizzo fisico
+      for (let c = 0; c < 30; c++) {
+        if (skipCols.has(c) || excludedColumnIndices.has(c)) continue;
         for (let r = 0; r < matrix.length; r++) {
           if (r === headerRowIndex) continue;
           if (isAddress(matrix[r][c] || '')) {
@@ -727,11 +923,8 @@ export function parseRegisterExcelClipboard(
       }
     }
 
-    if (!result.docente && colIdxDocente !== -1 && parts[colIdxDocente]) {
-      const d = cleanDocenteName(parts[colIdxDocente]);
-      if (d.length >= 3) {
-        result.docente = d;
-      }
+    if (colIdxDocente !== -1 && parts[colIdxDocente]) {
+      addDocentiFromRaw(parts[colIdxDocente]);
     }
 
     // Se non ancora trovati tramite colonna fissa, cerca nelle celle
@@ -744,10 +937,15 @@ export function parseRegisterExcelClipboard(
         if (m) result.codiceCorso = m[1].toUpperCase();
       }
 
-      if (!result.indirizzoSede && isAddress(val)) {
-        const ext = extractAziendaAndSede(val);
-        result.indirizzoSede = ext.sede;
-        if (ext.azienda && !result.aziendaNome) result.aziendaNome = ext.azienda.toUpperCase();
+      if (colIdxSede === -1) {
+        const foundUrl = extractPlatformUrl(val);
+        if (foundUrl && (!result.indirizzoSede || !isPlatformUrl(result.indirizzoSede))) {
+          result.indirizzoSede = extractAziendaAndSede(val).sede || foundUrl;
+        } else if (!result.indirizzoSede && isAddress(val)) {
+          const ext = extractAziendaAndSede(val);
+          result.indirizzoSede = ext.sede;
+          if (ext.azienda && !result.aziendaNome) result.aziendaNome = ext.azienda.toUpperCase();
+        }
       }
 
       if (!result.aziendaNome && isCompanyName(val) && !isAddress(val)) {
@@ -775,23 +973,49 @@ export function parseRegisterExcelClipboard(
         }
       }
 
-      // Docente
-      if (!result.docente &&
-          val !== result.titoloCorso &&
-          !isAddress(val) &&
-          !isCompanyName(val) &&
-          !isLikelyCodiceFiscale(val) &&
-          !isDateFormat(val) &&
-          !/^\d+$/.test(val) &&
-          !extractNormalizedTimeRange(val) &&
-          !/\d{1,2}[:.]\d{2}/.test(val) &&
-          !MODALITA_FORMATIVA_REGEX.test(val)) {
-        const cleaned = cleanDocenteName(val);
-        const words = cleaned.split(/\s+/).filter(Boolean);
-        if (words.length >= 2 && words.length <= 4 && /^[A-Za-zÀ-ÿ\s'-]+$/.test(cleaned) && cleaned.length >= 4 && cleaned.length <= 35) {
-          if (!/\b(?:presenza|telepresenza|videoconferenza|fad|aula|dhl|ebilog|bando|corso|addetti|ricevuto|confermato|effettivi|previsti)\b/i.test(cleaned)) {
-            result.docente = cleaned;
-          }
+      // Docente (supporta anche celle con 2 nomi es. "COGNOME NOME E COGNOME NOME" senza intestazione)
+      const isNonDocenteColumn =
+        excludedColumnIndices.has(c) ||
+        c === colIdxCognome ||
+        c === colIdxNome ||
+        c === colIdxCf ||
+        c === colIdxTitolo ||
+        c === colIdxSede ||
+        c === colIdxCodice ||
+        c === colIdxModalita;
+
+      if (
+        colIdxDocente === -1 &&
+        !isNonDocenteColumn &&
+        collectedDocenti.length === 0 &&
+        val !== result.titoloCorso &&
+        val !== result.indirizzoSede &&
+        !isAddress(val) &&
+        !isCompanyName(val) &&
+        !isLikelyCodiceFiscale(val) &&
+        !isDateFormat(val) &&
+        !/^\d+$/.test(val) &&
+        !extractNormalizedTimeRange(val) &&
+        !/\d{1,2}[:.]\d{2}/.test(val) &&
+        !MODALITA_FORMATIVA_REGEX.test(val)
+      ) {
+        const candidateDocenti = parseDocentiList(val);
+        const allValid =
+          candidateDocenti.length >= 1 &&
+          candidateDocenti.length <= 4 &&
+          candidateDocenti.every((d) => {
+            const words = d.split(/\s+/).filter(Boolean);
+            return (
+              words.length >= 2 &&
+              words.length <= 4 &&
+              /^[A-Za-zÀ-ÿ\s'-]+$/.test(d) &&
+              d.length >= 4 &&
+              d.length <= 35 &&
+              !/\b(?:presenza|telepresenza|videoconferenza|fad|aula|dhl|ebilog|bando|corso|addetti|ricevuto|confermato|effettivi|previsti)\b/i.test(d)
+            );
+          });
+        if (allValid) {
+          addDocentiFromRaw(val);
         }
       }
     }
@@ -848,13 +1072,15 @@ export function parseRegisterExcelClipboard(
 
       if (!sessionKeysSet.has(key)) {
         sessionKeysSet.add(key);
+        const rowDocenti =
+          colIdxDocente !== -1 && parts[colIdxDocente] ? parseDocentiList(parts[colIdxDocente]) : [];
         extractedSessions.push({
           id: `sess-${extractedSessions.length + 1}`,
           data: sessDate,
           ore: finalOre,
           orario: finalOrario,
           fascia,
-          docente: result.docente || '',
+          docente: rowDocenti.join(', '),
         });
       }
     }
@@ -950,10 +1176,10 @@ export function parseRegisterExcelClipboard(
     }
   }
 
-  // Se abbiamo trovato partecipanti, verifichiamo che il docente non sia uno di essi
-  if (result.docente && participantNamesSet.has(result.docente.toLowerCase())) {
-    // Se era stato scambiato per docente un partecipante, rimuoviamolo
-    result.docente = '';
+  // Se abbiamo trovato partecipanti, verifichiamo che nessun docente sia in realtà un allievo
+  const filteredDocenti = collectedDocenti.filter((d) => !participantNamesSet.has(d.toLowerCase()));
+  if (filteredDocenti.length > 0) {
+    result.docente = filteredDocenti.join(', ');
   }
 
   // Risultati allievi e sessioni
@@ -969,7 +1195,7 @@ export function parseRegisterExcelClipboard(
     result.periodo = calculatePeriodo(extractedSessions);
   }
 
-  // Assegna il docente principale a tutte le sessioni se non già specificato
+  // Assegna i docenti del corso alle sessioni che non hanno un docente specifico
   if (result.docente && result.sessioni) {
     result.sessioni.forEach((s) => {
       if (!s.docente) s.docente = result.docente;

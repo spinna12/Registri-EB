@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   FileText,
   Download,
@@ -26,7 +26,8 @@ import {
   RegisterSession,
   RegisterParticipant,
   parseRegisterExcelClipboard,
-  cleanDocenteName,
+  parseDocentiList,
+  enrichClipboardTextWithHtmlLinks,
   calculatePeriodo,
   determineFascia,
   isCodiceFiscale,
@@ -64,13 +65,23 @@ export function RegisterCourseView({
   const [pasteText, setPasteText] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState<boolean>(false);
   const [activeFormTab, setActiveFormTab] = useState<'percorso' | 'sessioni' | 'allievi' | 'tutto'>('percorso');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Salva automaticamente le modifiche in localStorage
   useEffect(() => {
     setStoredItem('registro_data', data);
   }, [data]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Compila automaticamente azienda e ID quando l'utente seleziona un'azienda dal selezionatore
   useEffect(() => {
@@ -83,8 +94,14 @@ export function RegisterCourseView({
   }, [companyApplyVersion, selectedCompany.name, selectedCompany.planCode]);
 
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 4000);
   };
 
   const N = data.sessioni.length;
@@ -92,37 +109,18 @@ export function RegisterCourseView({
   const firstSessionPage = 4;
   const lastSessionPage = 3 + N;
 
-  // Listener globale per consentire di premere Ctrl+V ovunque nella pagina
   useEffect(() => {
-    const handleWindowPaste = (e: ClipboardEvent) => {
-      if (e.defaultPrevented) return;
-      const activeEl = document.activeElement;
-      // Se l'utente sta digitando in un altro input del form (es. titolo, codice, date manuali), non intercettiamo
-      const isOtherFormInput =
-        activeEl &&
-        ((activeEl.tagName === 'INPUT' && activeEl.getAttribute('type') !== 'button') ||
-          (activeEl.tagName === 'TEXTAREA' && activeEl !== textareaRef.current));
-
-      if (isOtherFormInput) return;
-
-      const pastedText = e.clipboardData?.getData('text');
-      if (pastedText && pastedText.trim()) {
-        e.preventDefault();
-        handleProcessExcelPaste(pastedText);
-      }
-    };
-
-    window.addEventListener('paste', handleWindowPaste);
-    return () => window.removeEventListener('paste', handleWindowPaste);
-  }, [data]);
+    setActivePreviewPage((prev) => Math.min(prev, totalPages));
+  }, [totalPages]);
 
   // Gestione dell'incolla blocco Excel
-  const handleProcessExcelPaste = (textToParse: string) => {
-    if (!textToParse.trim()) {
+  const handleProcessExcelPaste = (textToParse: string, htmlText?: string) => {
+    const enrichedText = enrichClipboardTextWithHtmlLinks(textToParse, htmlText);
+    if (!enrichedText.trim()) {
       showToast('Incolla prima il testo delle celle da Excel.');
       return;
     }
-    const parsed = parseRegisterExcelClipboard(textToParse, data);
+    const parsed = parseRegisterExcelClipboard(enrichedText);
     const sessCount = parsed.sessioni?.length || 0;
     const partCount = parsed.partecipanti?.length || 0;
     const hasTitle = Boolean(parsed.titoloCorso && parsed.titoloCorso !== data.titoloCorso);
@@ -170,6 +168,34 @@ export function RegisterCourseView({
       `✓ Dati Excel importati: ${titleInfo ? `${titleInfo} · ` : ''}${sessCount} sessioni, ${partCount} allievi!${incompleteNote}`
     );
   };
+
+  const processPasteRef = useRef(handleProcessExcelPaste);
+  processPasteRef.current = handleProcessExcelPaste;
+
+  // Listener globale per consentire di premere Ctrl+V ovunque nella pagina
+  useEffect(() => {
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const activeEl = document.activeElement;
+      // Se l'utente sta digitando in un altro input del form (es. titolo, codice, date manuali), non intercettiamo
+      const isOtherFormInput =
+        activeEl &&
+        ((activeEl.tagName === 'INPUT' && activeEl.getAttribute('type') !== 'button') ||
+          (activeEl.tagName === 'TEXTAREA' && activeEl !== textareaRef.current));
+
+      if (isOtherFormInput) return;
+
+      const pastedText = e.clipboardData?.getData('text');
+      const pastedHtml = e.clipboardData?.getData('text/html');
+      if (pastedText && pastedText.trim()) {
+        e.preventDefault();
+        processPasteRef.current(pastedText, pastedHtml);
+      }
+    };
+
+    window.addEventListener('paste', handleWindowPaste);
+    return () => window.removeEventListener('paste', handleWindowPaste);
+  }, []);
 
   // Scarica il file Word ufficiale
   const handleDownloadWord = async () => {
@@ -346,7 +372,11 @@ export function RegisterCourseView({
     }
 
     if (activePreviewPage === 2) {
-      // PAGINA 2: DOCENTI (Word header2.xml: Logo Anita centrato, 4 ruoli + 20 righe vuote = 24 righe totali, nomi centrati)
+      const docentiList = parseDocentiList(data.docente || '');
+      const docentiRows = docentiList.length > 0 ? docentiList : [''];
+      const emptyFillerCount = Math.max(12, 20 - Math.max(0, docentiRows.length - 1));
+
+      // PAGINA 2: DOCENTI (Word header2.xml: Logo Anita centrato, 4+ ruoli + righe vuote, nomi centrati)
       return (
         <div className="space-y-4 text-slate-900 font-sans">
           <div className="text-center pt-1 pb-1">
@@ -373,12 +403,19 @@ export function RegisterCourseView({
               </tr>
             </thead>
             <tbody>
-              <tr className="border-b border-slate-300 h-7">
-                <td className="border-r border-slate-900 px-3 py-1 italic font-normal text-slate-800">DOCENTE</td>
-                <td className="border-r border-slate-900 px-3 py-1 text-center font-normal">{cleanDocenteName(data.docente).split(' ')[0] || cleanDocenteName(data.docente)}</td>
-                <td className="border-r border-slate-900 px-3 py-1 text-center font-normal">{cleanDocenteName(data.docente).split(' ').slice(1).join(' ')}</td>
-                <td className="px-3 py-1"></td>
-              </tr>
+              {docentiRows.map((docName, idx) => {
+                const nameParts = docName.split(/\s+/).filter(Boolean);
+                const docCognome = nameParts[0] || docName;
+                const docNome = nameParts.slice(1).join(' ');
+                return (
+                  <tr key={`doc-${idx}`} className="border-b border-slate-300 h-7">
+                    <td className="border-r border-slate-900 px-3 py-1 italic font-normal text-slate-800">DOCENTE</td>
+                    <td className="border-r border-slate-900 px-3 py-1 text-center font-normal">{docCognome}</td>
+                    <td className="border-r border-slate-900 px-3 py-1 text-center font-normal">{docNome}</td>
+                    <td className="px-3 py-1"></td>
+                  </tr>
+                );
+              })}
               <tr className="border-b border-slate-300 h-7">
                 <td className="border-r border-slate-900 px-3 py-1 italic font-normal text-slate-800">TUTOR</td>
                 <td className="border-r border-slate-900 px-3 py-1 text-center font-normal">{data.tutor ? data.tutor.split(' ')[0] : ''}</td>
@@ -397,7 +434,7 @@ export function RegisterCourseView({
                 <td className="border-r border-slate-900 px-3 py-1 text-center font-normal">{data.responsabileProgetto.split(' ').slice(-1).join(' ') || 'PAOLA'}</td>
                 <td className="px-3 py-1"></td>
               </tr>
-              {Array.from({ length: 20 }).map((_, i) => (
+              {Array.from({ length: emptyFillerCount }).map((_, i) => (
                 <tr key={i} className="border-b border-slate-200 h-6">
                   <td className="border-r border-slate-900"></td>
                   <td className="border-r border-slate-900"></td>
@@ -484,7 +521,7 @@ export function RegisterCourseView({
         { label: sess?.argomento ? 'Argomento: ' + sess.argomento : 'Argomento' },                                       // Row 2 (N° 2)
         { empty: true },                                                                                                // Row 3 (N° 3)
         { isHours: true, startH: formattedStart, endH: formattedEnd },                                                  // Row 4 (N° 4)
-        { italic: 'Nominativo Docente ', bold: cleanDocenteName(sess?.docente || data.docente) ? cleanDocenteName(sess?.docente || data.docente) : '' }, // Row 5 (N° 5)
+        { italic: 'Nominativo Docente ', bold: parseDocentiList(sess?.docente || data.docente || '').join(', ') }, // Row 5 (N° 5)
         { bold: 'Firma Docente' },                                                                                      // Row 6 (N° 6)
         { italic: 'Nominativo Codocente' },                                                                             // Row 7 (N° 7)
         { bold: 'Firma Codocente' },                                                                                    // Row 8 (N° 8)
@@ -798,10 +835,11 @@ export function RegisterCourseView({
             onChange={(e) => setPasteText(e.target.value)}
             onPaste={(e) => {
               const pasted = e.clipboardData?.getData('text');
+              const pastedHtml = e.clipboardData?.getData('text/html');
               if (pasted && pasted.trim()) {
                 e.preventDefault();
                 e.stopPropagation();
-                handleProcessExcelPaste(pasted);
+                handleProcessExcelPaste(pasted, pastedHtml);
               }
             }}
             placeholder="Clicca qui e premi Ctrl+V sulla tastiera per incollare le celle copiate da Excel..."
@@ -871,19 +909,37 @@ export function RegisterCourseView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('Vuoi azzerare i dati correnti e iniziare un nuovo corso?')) {
-                handleClearForNewCourse();
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-            title="Svuota o ripristina per iniziare un nuovo corso"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-            <span>Nuovo Corso</span>
-          </button>
+          {confirmReset ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  handleClearForNewCourse();
+                  setConfirmReset(false);
+                }}
+                className="px-3 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer"
+              >
+                Conferma azzeramento
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+              >
+                Annulla
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+              title="Svuota o ripristina per iniziare un nuovo corso"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              <span>Nuovo Corso</span>
+            </button>
+          )}
         </div>
 
         {/* Pulsante Principale Gigante per la Segreteria */}
@@ -1043,13 +1099,21 @@ export function RegisterCourseView({
 
               <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Docente Principale</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Docente</label>
                   <input
                     type="text"
                     value={data.docente}
                     onChange={(e) => setData({ ...data, docente: e.target.value })}
-                    onBlur={() => setData((prev) => ({ ...prev, docente: cleanDocenteName(prev.docente) }))}
-                    placeholder="es. SALARIS GIANNI"
+                    onBlur={() =>
+                      setData((prev) => {
+                        const normalized = parseDocentiList(prev.docente);
+                        return {
+                          ...prev,
+                          docente: normalized.length > 0 ? normalized.join(', ') : prev.docente.trim(),
+                        };
+                      })
+                    }
+                    placeholder="es. SALARIS GIANNI (o ROSSI MARIO E BIANCHI LUCA)"
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-semibold text-slate-900"
                   />
                 </div>
