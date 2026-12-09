@@ -344,20 +344,20 @@ export function isAddress(val: string): boolean {
   // Esclude codici corso (es. EBL1072014, EBL1072031)
   if (/\bEBL\w+/i.test(clean)) return false;
 
-  // Esclude se la stringa inizia con "Corso" seguito da codice corso o parole di sola formazione
-  if (/^corso\s+(?:ebl\w*|[A-Z]{2,}\d+|\d+|di\s+|per\s+|sicurezza|addetti|formazione|aggiornamento|base|avanzato)\b/i.test(clean)) {
+  // Indicatori espliciti di via/strada/sede e CAP
+  const hasRealStreetIndicator = /\b(?:via|v\.le|viale|p\.zza|piazza|piazzale|piazzetta|c\.so|largo|strada|str\.|stradello|stradina|vicolo|contrada|borgo|localit[aà]|loc\.|interporto|zona\s+industriale|z\.i\.|aeroporto|c\/o|presso)\b/i.test(clean);
+  const hasCapWithCity = /\b\d{5}\b\s+[A-Za-z]/i.test(clean);
+  const hasHouseNumber = /,\s*\d+[\w/]*\b/.test(clean);
+  const hasCorsoStreet =
+    /\bcorso\s+(?!ebl\b|di\b|per\b|su\b|sul\b|sulla\b|sui\b|sulle\b|base\b|avanzato\b|sicurezza\b|formazione\b|aggiornamento\b|addetti\b|blsd\b|primo\b|antincendio\b|carrelli\b|guida\b|preposti\b|dirigenti\b|lavoratori\b|rls\b|rspp\b|haccp\b)[a-zà-ÿ']{3,}(?:\s+[a-zà-ÿ']{2,})*\s*(?:,?\s*\d{1,4}[\w/]*\b|\b\d{5}\b|\([A-Z]{2}\))/i.test(
+      clean
+    );
+  const hasStreetIndicator = hasRealStreetIndicator || hasCorsoStreet;
+
+  // Esclude se la stringa inizia con "Corso" come titolo formativo privo di via/CAP/civico
+  if (/^corso\b/i.test(clean) && !hasRealStreetIndicator && !hasCorsoStreet && !hasCapWithCity && !hasHouseNumber) {
     return false;
   }
-
-  // Esclude numeri di telefono puri
-  if (/^[\d\s+\-./()]{7,}$/.test(clean)) return false;
-
-  // Esclude orari puri (es. 10:00-13:00)
-  if (/^\d{1,2}[:.]\d{2}/.test(clean)) return false;
-
-  // Indicatori espliciti di via/strada/sede e CAP
-  const hasStreetIndicator = /\b(?:via|v\.le|viale|p\.zza|piazza|c\.so|corso\s+[a-zà-ÿ]{3,}|largo|strada|str\.|vicolo|contrada|localit[aà]|loc\.|interporto|zona\s+industriale|z\.i\.|aeroporto|c\/o|presso)\b/i.test(clean);
-  const hasCapWithCity = /\b\d{5}\b\s+[A-Za-z]/i.test(clean);
 
   // Esclude ragioni sociali pure con sola provincia (es. "ROSSI TRASPORTI S.R.L. (MI)") se prive di via o CAP
   if (isCompanyName(clean) && !hasStreetIndicator && !hasCapWithCity) {
@@ -366,7 +366,7 @@ export function isAddress(val: string): boolean {
 
   // Esclude titoli tipici di corso se non contengono vie/indirizzi o CAP
   if (
-    /\b(?:corso|addetti|conduzione|formazione|aggiornamento|patentino|modulo|primo\s*soccorso|antincendio|preposti|dirigenti|lavoratori|carrelli|haccp|sicurezza|rls|rspp|d\.?lgs|81\/08)\b/i.test(clean) &&
+    /\b(?:corso|addetti|conduzione|formazione|aggiornamento|patentino|modulo|primo\s*soccorso|antincendio|preposti|dirigenti|lavoratori|carrelli|haccp|sicurezza|rls|rspp|blsd|defibrillation|basic\s+life|guida\s+sicura|non\s*sanitario|nonsanitario|d\.?lgs|81\/08)\b/i.test(clean) &&
     !hasStreetIndicator &&
     !hasCapWithCity
   ) {
@@ -376,7 +376,6 @@ export function isAddress(val: string): boolean {
   const hasProvince = /\([A-Z]{2}\)/.test(clean) && clean.length >= 6;
   const hasFacilityKeyword = /\b(?:hub|gateway|gtw|sede|stabilimento|filiale|magazzino|terminal|hangar)\b/i.test(clean) && clean.length > 8;
   const hasSedeLabel = /^(?:sede|indirizzo|luogo|piattaforma|link|url)(?:\s+di\s+svolgimento|\s+corso|\s+piattaforma)?\s*[:=-]/i.test(clean);
-  const hasHouseNumber = /,\s*\d+[\w/]*\b/.test(clean);
 
   return hasStreetIndicator || hasCapWithCity || hasProvince || hasFacilityKeyword || hasSedeLabel || (hasHouseNumber && clean.length > 10);
 }
@@ -589,6 +588,7 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
 
   const result: Partial<RegisterCourseData> = {};
   const collectedDocenti: string[] = [];
+  const collectedSedi: string[] = [];
   const addDocentiFromRaw = (rawVal: string) => {
     for (const d of parseDocentiList(rawVal)) {
       if (!collectedDocenti.some((x) => x.toLowerCase() === d.toLowerCase())) {
@@ -596,6 +596,42 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
       }
     }
   };
+  const addSedeFromRaw = (rawVal: string) => {
+    const rawTrimmed = rawVal.replace(/\s+/g, ' ').trim();
+    if (
+      !rawTrimmed ||
+      isLikelyCodiceFiscale(rawTrimmed) ||
+      isDateFormat(rawTrimmed) ||
+      /^\d+$/.test(rawTrimmed) ||
+      /^[-–—/.,;:]+$/.test(rawTrimmed) ||
+      /^n\/?[da]$/i.test(rawTrimmed)
+    ) {
+      return;
+    }
+    const ext = extractAziendaAndSede(rawTrimmed);
+    const cleanSede = ext.sede.replace(/\s+/g, ' ').trim();
+    if (
+      !cleanSede ||
+      isLikelyCodiceFiscale(cleanSede) ||
+      isDateFormat(cleanSede) ||
+      /^\d+$/.test(cleanSede) ||
+      /^[-–—/.,;:]+$/.test(cleanSede) ||
+      /^n\/?[da]$/i.test(cleanSede)
+    ) {
+      return;
+    }
+    if (ext.azienda && !result.aziendaNome) {
+      result.aziendaNome = ext.azienda.toUpperCase();
+    }
+    const key = cleanSede.toLowerCase();
+    if (!collectedSedi.some((x) => x.toLowerCase() === key)) {
+      collectedSedi.push(cleanSede);
+    }
+  };
+  const isLikelyColumnHeaderCell = (val: string) =>
+    /^(?:n\.|titolo|ore(?:\s*totali)?|codice|data|orario|inserimento|modalit[aà]?|indirizzo|piattaforma|sede|luogo|link|url|docent[ei]|cognome|nome|codice\s*fiscale|cf|azienda|ragione\s*sociale)\b/i.test(
+      val.trim()
+    );
   const extractedSessions: RegisterSession[] = [];
   const extractedParticipants: RegisterParticipant[] = [];
   const participantCfSet = new Set<string>();
@@ -608,7 +644,8 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
     const cell0 = (row[0] || '').trim();
     const cell1 = (row[1] || '').trim();
 
-    if (cell0 && cell1 && row.length === 2) {
+    const isKeyValueRow = row.length === 2 && cell0 && cell1 && (/[:=-]$/.test(cell0) || !isLikelyColumnHeaderCell(cell1));
+    if (isKeyValueRow) {
       if (!result.titoloCorso && /^(?:titolo(?:\s+dell['’]azione(?:\s+formativa)?)?|titolo\s+azione(?:\s+formativa)?|titolo\s+(?:del\s+)?corso|azione\s+formativa|denominazione(?:\s+corso)?|nome\s+corso|corso)\s*[:=-]?$/i.test(cell0)) {
         result.titoloCorso = cell1.replace(/^(?:titolo|titolo\s+corso|corso)\s*[:=-]\s*/i, '').trim();
       }
@@ -618,10 +655,8 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
       if (/^(?:docent[ei]|formator[ei]|trainer|insegnant[ei]|istruttori?)\s*[:=-]?$/i.test(cell0)) {
         addDocentiFromRaw(cell1);
       }
-      if (!result.indirizzoSede && /^(?:sede|luogo|indirizzo|sede\s+corso|sede\s+di\s+svolgimento|piattaforma|piattaforma\s*\/\s*sede|sede\s*\/\s*piattaforma|indirizzo\s*\/\s*piattaforma|link(?:\s+piattaforma)?|url(?:\s+piattaforma)?)\s*[:=-]?$/i.test(cell0)) {
-        const extracted = extractAziendaAndSede(cell1);
-        result.indirizzoSede = extracted.sede;
-        if (extracted.azienda && !result.aziendaNome) result.aziendaNome = extracted.azienda.toUpperCase();
+      if (/^(?:sede|luogo|indirizzo|sede\s+corso|sede\s+di\s+svolgimento(?:\s+(?:del\s+)?corso)?|piattaforma|piattaforma\s*\/\s*sede|sede\s*\/\s*piattaforma|indirizzo\s*\/\s*piattaforma|link(?:\s+piattaforma)?|url(?:\s+piattaforma)?)\s*[:=-]?$/i.test(cell0)) {
+        addSedeFromRaw(cell1);
       }
       if (!result.aziendaNome && /^(?:azienda|ragione\s+sociale)\s*[:=-]?$/i.test(cell0)) {
         result.aziendaNome = cell1.toUpperCase();
@@ -682,7 +717,9 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
         } else if (/^(?:modalit[aà]|modalita(?:\s+formativa)?)\b/i.test(h)) {
           colIdxModalita = idx;
         } else if (
-          !/\b(?:e-?mail|mail|pec|residenza|domicilio)\b/i.test(h) &&
+          colIdxSede === -1 &&
+          !isExcludedColumnHeader(p) &&
+          !/\b(?:e-?mail|mail|pec|residenza|domicilio|nascita)\b/i.test(h) &&
           /^(?:indirizzo|sede|luogo|luogo\s*(?:di\s*)?svolgimento|citt[aà]|localit[aà]|indirizzo\s*\/\s*piattaforma|piattaforma\s*\/\s*sede|sede\s*\/\s*piattaforma|piattaforma|link(?:\s+(?:piattaforma|aula|lezione|corso|telepresenza|teams|zoom|meet))?|url(?:\s+(?:piattaforma|lezione))?|aula\s*(?:\/\s*piattaforma|virtuale))\b/i.test(h)
         ) {
           colIdxSede = idx;
@@ -697,6 +734,15 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
         }
       });
       break;
+    }
+  }
+
+  // Fallback per selezione di una sola colonna con intestazione esplicita (es. solo colonna "SEDE" copiata)
+  if (headerRowIndex === -1 && matrix.length >= 2 && matrix[0].length === 1) {
+    const singleHeader = (matrix[0][0] || '').trim();
+    if (/^(?:sede(?:\s+(?:di\s+)?svolgimento(?:\s+(?:del\s+)?corso)?|\s+corso)?|indirizzo(?:\s*\/\s*piattaforma)?|piattaforma(?:\s*\/\s*sede)?|sede\s*\/\s*piattaforma)$/i.test(singleHeader)) {
+      headerRowIndex = 0;
+      colIdxSede = 0;
     }
   }
 
@@ -795,35 +841,36 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
       }
     }
 
-    // 3e. Trova colonna Sede / Piattaforma (priorità ai link web rispetto a indirizzi euristici)
-    if (colIdxSede === -1) {
-      const skipCols = new Set([colIdxCf, colIdxCognome, colIdxNome, colIdxCodice, colIdxSessionDate, colIdxSessionOrario]);
-      // Passaggio 1: cerca colonna con URL piattaforma (https://..., www...., teams/zoom/meet/fad...)
-      for (let c = 0; c < 30; c++) {
-        if (skipCols.has(c) || excludedColumnIndices.has(c)) continue;
-        for (let r = 0; r < matrix.length; r++) {
-          if (r === headerRowIndex) continue;
-          if (isPlatformUrl(matrix[r][c] || '')) {
-            colIdxSede = c;
-            break;
+    // 3e. Se manca intestazione ma c'è il codice EBL..., inferisci PRIMA Ore Totali (col precedente) e Titolo Corso
+    if (headerRowIndex === -1 && colIdxCodice >= 1) {
+      if (colIdxOreTotali === -1) {
+        const prevCol = colIdxCodice - 1;
+        const firstVal = (matrix[0]?.[prevCol] || '').trim();
+        if (/^\d{1,3}$/.test(firstVal)) {
+          const n = parseInt(firstVal, 10);
+          if (n >= 1 && n <= 300) {
+            colIdxOreTotali = prevCol;
           }
         }
-        if (colIdxSede !== -1) break;
       }
-    }
-    if (colIdxSede === -1) {
-      const skipCols = new Set([colIdxCf, colIdxCognome, colIdxNome, colIdxCodice, colIdxSessionDate, colIdxSessionOrario, colIdxTitolo]);
-      // Passaggio 2: cerca colonna con indirizzo fisico
-      for (let c = 0; c < 30; c++) {
-        if (skipCols.has(c) || excludedColumnIndices.has(c)) continue;
-        for (let r = 0; r < matrix.length; r++) {
-          if (r === headerRowIndex) continue;
-          if (isAddress(matrix[r][c] || '')) {
-            colIdxSede = c;
+      if (colIdxTitolo === -1) {
+        for (let c = 0; c < colIdxCodice; c++) {
+          if (c === colIdxOreTotali || c === colIdxCf || c === colIdxCognome || c === colIdxNome) continue;
+          const val = (matrix[0]?.[c] || '').trim();
+          if (
+            val.length >= 4 &&
+            !/^\d+$/.test(val) &&
+            !isDateFormat(val) &&
+            !isLikelyCodiceFiscale(val) &&
+            !isPlatformUrl(val) &&
+            !isAddress(val) &&
+            !isCompanyName(val) &&
+            !MODALITA_FORMATIVA_REGEX.test(val)
+          ) {
+            colIdxTitolo = c;
             break;
           }
         }
-        if (colIdxSede !== -1) break;
       }
     }
 
@@ -841,35 +888,55 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
       }
     }
 
-    // 3g. Se manca intestazione ma c'è il codice EBL..., inferisci Ore Totali (col precedente) e Titolo Corso
-    if (headerRowIndex === -1 && colIdxCodice >= 1) {
-      if (colIdxOreTotali === -1 && colIdxCodice >= 1) {
-        const prevCol = colIdxCodice - 1;
-        const firstVal = (matrix[0]?.[prevCol] || '').trim();
-        if (/^\d{1,3}$/.test(firstVal)) {
-          const n = parseInt(firstVal, 10);
-          if (n >= 1 && n <= 300) {
-            colIdxOreTotali = prevCol;
-          }
-        }
-      }
-      if (colIdxTitolo === -1) {
-        for (let c = 0; c < colIdxCodice; c++) {
-          if (c === colIdxOreTotali) continue;
-          const val = (matrix[0]?.[c] || '').trim();
-          if (
-            val.length >= 4 &&
-            !/^\d+$/.test(val) &&
-            !isDateFormat(val) &&
-            !isLikelyCodiceFiscale(val) &&
-            !isAddress(val) &&
-            !isCompanyName(val) &&
-            !MODALITA_FORMATIVA_REGEX.test(val)
-          ) {
-            colIdxTitolo = c;
+    // 3g. Trova colonna Sede / Piattaforma (dopo aver escluso Titolo, Ore, Codice e Modalità)
+    if (colIdxSede === -1) {
+      const skipCols = new Set([
+        colIdxCf,
+        colIdxCognome,
+        colIdxNome,
+        colIdxCodice,
+        colIdxSessionDate,
+        colIdxSessionOrario,
+        colIdxOreTotali,
+        colIdxTitolo,
+        colIdxModalita,
+      ]);
+      // Passaggio 1: cerca colonna con URL piattaforma (https://..., www...., teams/zoom/meet/fad...)
+      for (let c = 0; c < 30; c++) {
+        if (skipCols.has(c) || excludedColumnIndices.has(c)) continue;
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (isPlatformUrl(matrix[r][c] || '')) {
+            colIdxSede = c;
             break;
           }
         }
+        if (colIdxSede !== -1) break;
+      }
+    }
+    if (colIdxSede === -1) {
+      const skipCols = new Set([
+        colIdxCf,
+        colIdxCognome,
+        colIdxNome,
+        colIdxCodice,
+        colIdxSessionDate,
+        colIdxSessionOrario,
+        colIdxOreTotali,
+        colIdxTitolo,
+        colIdxModalita,
+      ]);
+      // Passaggio 2: cerca colonna con indirizzo fisico
+      for (let c = 0; c < 30; c++) {
+        if (skipCols.has(c) || excludedColumnIndices.has(c)) continue;
+        for (let r = 0; r < matrix.length; r++) {
+          if (r === headerRowIndex) continue;
+          if (isAddress(matrix[r][c] || '')) {
+            colIdxSede = c;
+            break;
+          }
+        }
+        if (colIdxSede !== -1) break;
       }
     }
   }
@@ -895,7 +962,7 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
 
     if (!result.titoloCorso && colIdxTitolo !== -1 && parts[colIdxTitolo]) {
       const t = parts[colIdxTitolo].trim();
-      if (t.length >= 4 && !isAddress(t) && !isCompanyName(t)) {
+      if (t.length >= 2 && !/^\d+$/.test(t) && !isDateFormat(t) && !isLikelyCodiceFiscale(t)) {
         result.titoloCorso = t;
       }
     }
@@ -907,13 +974,8 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
       }
     }
 
-    if (!result.indirizzoSede && colIdxSede !== -1 && parts[colIdxSede]) {
-      const rawSede = parts[colIdxSede].trim();
-      if (rawSede && !isLikelyCodiceFiscale(rawSede) && !isDateFormat(rawSede) && !/^\d+$/.test(rawSede)) {
-        const ext = extractAziendaAndSede(rawSede);
-        result.indirizzoSede = ext.sede;
-        if (ext.azienda && !result.aziendaNome) result.aziendaNome = ext.azienda.toUpperCase();
-      }
+    if (colIdxSede !== -1 && parts[colIdxSede]) {
+      addSedeFromRaw(parts[colIdxSede]);
     }
 
     if (!result.modalitaFormativa && colIdxModalita !== -1 && parts[colIdxModalita]) {
@@ -939,12 +1001,10 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
 
       if (colIdxSede === -1) {
         const foundUrl = extractPlatformUrl(val);
-        if (foundUrl && (!result.indirizzoSede || !isPlatformUrl(result.indirizzoSede))) {
-          result.indirizzoSede = extractAziendaAndSede(val).sede || foundUrl;
-        } else if (!result.indirizzoSede && isAddress(val)) {
-          const ext = extractAziendaAndSede(val);
-          result.indirizzoSede = ext.sede;
-          if (ext.azienda && !result.aziendaNome) result.aziendaNome = ext.azienda.toUpperCase();
+        if (foundUrl) {
+          addSedeFromRaw(extractAziendaAndSede(val).sede || foundUrl);
+        } else if (isAddress(val)) {
+          addSedeFromRaw(val);
         }
       }
 
@@ -958,6 +1018,7 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
 
       // Riconoscimento Titolo Corso flessibile (es. "AGGIORNAMENTO ADDETTI...", "ADDETTI ALLA CONDUZIONE...")
       if (!result.titoloCorso &&
+          c !== colIdxSede &&
           val.length >= 8 &&
           !isAddress(val) &&
           !isCompanyName(val) &&
@@ -968,8 +1029,8 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
           !/\d{1,2}[:.]\d{2}/.test(val) &&
           !MODALITA_FORMATIVA_REGEX.test(val) &&
           !/^(?:RICEVUTO|CONFERMATO)$/i.test(val)) {
-        if (/\b(?:corso|addetti|formazione|sicurezza|aggiornamento|carrelli|antincendio|primo\s*soccorso|rls|rspp|preposti|dirigenti|haccp)\b/i.test(val)) {
-          result.titoloCorso = val.replace(/^(?:titolo(?:\s+corso|\s+azione)?|corso)\s*[:=-]\s*/i, '').trim();
+        if (/\b(?:corso|addetti|formazione|sicurezza|aggiornamento|carrelli|antincendio|primo\s*soccorso|rls|rspp|preposti|dirigenti|haccp|blsd)\b/i.test(val)) {
+          result.titoloCorso = val.replace(/^(?:titolo(?:\s+corso|\s+azione)?)\s*[:=-]\s*/i, '').trim();
         }
       }
 
@@ -989,7 +1050,7 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
         !isNonDocenteColumn &&
         collectedDocenti.length === 0 &&
         val !== result.titoloCorso &&
-        val !== result.indirizzoSede &&
+        !collectedSedi.some((s) => s.toLowerCase() === val.toLowerCase()) &&
         !isAddress(val) &&
         !isCompanyName(val) &&
         !isLikelyCodiceFiscale(val) &&
@@ -1174,6 +1235,11 @@ export function parseRegisterExcelClipboard(rawText: string): Partial<RegisterCo
         }
       }
     }
+  }
+
+  // Sedi di svolgimento raccolte dalla colonna SEDE (una per cella, deduplicate)
+  if (collectedSedi.length > 0) {
+    result.indirizzoSede = collectedSedi.join(' / ');
   }
 
   // Se abbiamo trovato partecipanti, verifichiamo che nessun docente sia in realtà un allievo

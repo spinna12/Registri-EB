@@ -420,7 +420,7 @@ export async function generateRegisterDocx(data: RegisterCourseData): Promise<Bl
           <w:p>
             <w:pPr><w:spacing w:before="0" w:after="60"/></w:pPr>
             <w:r><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">SEDE DI SVOLGIMENTO DEL CORSO: </w:t></w:r>
-            <w:r><w:rPr><w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>${escapeXml(data.indirizzoSede || '')}</w:t></w:r>
+            <w:r><w:rPr><w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>${(data.indirizzoSede || '').split(/\r?\n/).map((line, idx) => `${idx > 0 ? '<w:br/>' : ''}<w:t xml:space="preserve">${escapeXml(line)}</w:t>`).join('')}</w:r>
           </w:p>
           <w:p><w:pPr><w:spacing w:before="0" w:after="60"/></w:pPr></w:p>
 

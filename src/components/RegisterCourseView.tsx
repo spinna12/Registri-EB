@@ -344,7 +344,7 @@ export function RegisterCourseView({
               </div>
               <div>
                 <span className="text-slate-700">SEDE DI SVOLGIMENTO DEL CORSO: </span>
-                <strong className="text-slate-950 font-bold">{data.indirizzoSede}</strong>
+                <strong className="text-slate-950 font-bold whitespace-pre-line">{data.indirizzoSede}</strong>
               </div>
               <div>
                 <span className="text-slate-700">NUMERO DI ORE PREVISTE PER LA FORMAZIONE: </span>
